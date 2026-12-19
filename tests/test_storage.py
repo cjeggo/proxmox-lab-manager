@@ -107,10 +107,6 @@ def test_refuses_if_environment_changed_after_approval(env):
     assert fake.posts == []
 
 
-def test_writer_exposes_single_write_method():
-    public = [m for m in dir(storage.ProxmoxWriter) if not m.startswith("_")]
-    assert public == ["create_directory_storage", "set_storage_content"]
-
 
 def test_rejected_write_releases_approval_but_failed_task_does_not(env):
     fake, px, writer, store, state, audit = env

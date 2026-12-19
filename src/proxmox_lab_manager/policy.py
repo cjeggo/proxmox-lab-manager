@@ -1,6 +1,7 @@
 """Policy engine. Independent of any AI model: pure functions over action name + target.
 Unknown actions are DENIED (fail closed)."""
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 AUTO, APPROVAL, PROHIBITED = "auto", "approval", "prohibited"
 
@@ -27,6 +28,10 @@ class Policy:
     protected_vmids: set[int] = field(default_factory=set)       # e.g. the firewall VM
     protected_bridges: set[str] = field(default_factory=set)
     disposable_vmids: set[int] = field(default_factory=set)
+    managed_vmid_range: tuple[int, int] = (1200, 1299)            # VMIDs the manager may create
+    pool: str = "plm"                                            # resource pool all managed VMs live in
+    image_sources: set[str] = field(default_factory=set)         # hostnames images may be downloaded from
+    attachable_bridges: set[str] = field(default_factory=set)    # bridges a managed VM NIC may attach to
     storage_roles: dict[str, str] = field(default_factory=dict)  # storage id -> fast | host | bulk
     disk_allowlist: set[str] = field(default_factory=set)       # disk serial numbers that may be formatted (symlink names are not stable)
     limits: dict = field(default_factory=lambda: {"max_vcpus_per_vm": 8, "max_memory_gb_per_vm": 24, "max_disk_gb_per_vm": 200})
@@ -38,6 +43,25 @@ class Policy:
             return PROHIBITED, f"vmid {vmid} is protected"
         if t.get("bridge") in self.protected_bridges and LEVELS.get(action) != AUTO:
             return PROHIBITED, f"bridge {t['bridge']} is protected"
+        if action == "download_image":
+            if urlparse(t.get("url", "")).hostname not in self.image_sources:
+                return PROHIBITED, "image source host is not allowlisted"
+            if self.storage_roles.get(t.get("storage")) != "bulk":
+                return PROHIBITED, "images may only be stored on a bulk storage"
+            return APPROVAL, "downloads an image from an allowlisted host"
+        if action in ("build_template", "clone_template"):
+            lo, hi = self.managed_vmid_range
+            if not lo <= int(t.get("vmid", 0)) <= hi:
+                return PROHIBITED, f"vmid outside managed range {lo}-{hi}"
+            if t.get("pool") != self.pool:
+                return PROHIBITED, f"VM must be in pool '{self.pool}'"
+            if set(t.get("bridges", [])) - self.attachable_bridges:
+                return PROHIBITED, "bridge is not on the attachable list"
+            if self.storage_roles.get(t.get("storage")) != "fast" and not t.get("disposable"):
+                return PROHIBITED, "VM disks belong on fast storage unless the VM is disposable"
+            if errs := self.check_limits(t.get("vcpus", 0), t.get("memory_gb", 0), t.get("disk_gb", 0)):
+                return PROHIBITED, "; ".join(errs)
+            return APPROVAL, "creates a managed VM"
         if action == "set_storage_content":
             role = self.storage_roles.get(t.get("storage", ""))
             if role is None:
@@ -75,5 +99,9 @@ def load_policy(raw: dict | None) -> Policy:
         disposable_vmids=set(raw.get("disposable_vmids", [])),
         disk_allowlist=set(raw.get("disk_allowlist", [])),
         storage_roles=dict(raw.get("storage_roles", {})),
+        image_sources=set(raw.get("image_sources", [])),
+        attachable_bridges=set(raw.get("attachable_bridges", [])),
+        **({"managed_vmid_range": tuple(raw["managed_vmid_range"])} if "managed_vmid_range" in raw else {}),
+        **({"pool": raw["pool"]} if "pool" in raw else {}),
         **({"limits": raw["limits"]} if "limits" in raw else {}),
     )

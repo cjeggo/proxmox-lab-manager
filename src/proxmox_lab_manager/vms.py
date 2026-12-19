@@ -1,0 +1,195 @@
+"""Phase 4: image download -> cloud-init template -> clone and start. Each step is plan -> approval -> exact plan, once."""
+import time
+from urllib.parse import quote
+
+import httpx
+
+from .approval import ApprovalStore
+from .audit import AuditLog
+from .proxmox import ProxmoxClient
+from .state import StateStore
+from .storage import PreflightError, ProxmoxWriter
+
+# generic starter profiles (spec section 11): cores, memory GB, disk GB
+PROFILES = {"small-linux": (2, 4, 32), "standard-linux": (4, 8, 64)}
+
+
+def _vm_rows(px):  # VMs and templates, cluster-wide
+    return px.resources("vm")
+
+
+def _wait(px, node, upid, timeout=900):
+    if isinstance(upid, str) and upid.startswith("UPID:"):
+        px.wait_task(node, upid, timeout=timeout)
+
+
+def next_vmid(px, policy_range) -> int:
+    used = {r["vmid"] for r in _vm_rows(px)}
+    free = next((i for i in range(policy_range[0], policy_range[1] + 1) if i not in used), None)
+    if free is None:
+        raise PreflightError("no free VMID in the managed range")
+    return free
+
+
+# ---------- plans (read-only preflight)
+def plan_image(px, node, storage, url, filename, sha256) -> dict:
+    cur = next((s for s in px.storage(node) if s["storage"] == storage), None)
+    if not cur or "import" not in (cur.get("content") or ""):
+        raise PreflightError(f"'{storage}' does not accept 'import' content")
+    if not filename.endswith((".qcow2", ".raw", ".vmdk")):
+        raise PreflightError("image filename must end in .qcow2, .raw or .vmdk")
+    if any(i["volid"].endswith("/" + filename) for i in px.get(f"/nodes/{node}/storage/{storage}/content", content="import")):
+        raise PreflightError("image already present")
+    if len(sha256) != 64:
+        raise PreflightError("a sha256 checksum is required")
+    return {"node": node, "storage": storage, "url": url, "filename": filename, "sha256": sha256}
+
+
+def plan_template(px, node, *, vmid, name, image_volid, disk_storage, bridge, ciuser, sshkey, pool, profile="small-linux") -> dict:
+    cores, mem_gb, disk_gb = PROFILES[profile]
+    if vmid in {r["vmid"] for r in _vm_rows(px)}:
+        raise PreflightError(f"vmid {vmid} already exists")
+    if name in {r.get("name") for r in _vm_rows(px)}:
+        raise PreflightError(f"a VM named '{name}' already exists")
+    src = image_volid.split(":")[0]
+    if not any(i["volid"] == image_volid for i in px.get(f"/nodes/{node}/storage/{src}/content", content="import")):
+        raise PreflightError("image is not present on the storage; download it first")
+    if bridge not in {b["iface"] for b in px.networks(node)}:
+        raise PreflightError(f"bridge '{bridge}' does not exist")
+    if pool not in {p["poolid"] for p in px.get("/pools")}:
+        raise PreflightError(f"pool '{pool}' does not exist")
+    if not sshkey.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-")):
+        raise PreflightError("ssh key is not a public key")
+    if not any(s["storage"] == disk_storage for s in px.storage(node)):
+        raise PreflightError(f"storage '{disk_storage}' not found")
+    return {"node": node, "vmid": vmid, "name": name, "pool": pool, "image_volid": image_volid,
+            "disk_storage": disk_storage, "bridge": bridge, "ciuser": ciuser, "sshkey": sshkey.strip(),
+            "cpu": "host",  # Rocky/RHEL 10 need x86-64-v3; single node so host passthrough is safe
+            "cores": cores, "memory_mb": mem_gb * 1024, "profile": profile, "boot_disk_gb": disk_gb}
+
+
+def plan_clone(px, node, *, template_vmid, vmid, name, pool, disk_gb, start=True) -> dict:
+    rows = {r["vmid"]: r for r in _vm_rows(px)}
+    t = rows.get(template_vmid)
+    if not t or not t.get("template"):
+        raise PreflightError(f"{template_vmid} is not a template")
+    if vmid in rows:
+        raise PreflightError(f"vmid {vmid} already exists")
+    if name in {r.get("name") for r in rows.values()}:
+        raise PreflightError(f"a VM named '{name}' already exists")
+    cfg = px.vm_config(node, template_vmid)
+    storage = cfg["scsi0"].split(":")[0]
+    bridge = cfg["net0"].split("bridge=")[1].split(",")[0]
+    cores, mem = int(cfg["cores"]), int(cfg["memory"])
+    return {"node": node, "template_vmid": template_vmid, "vmid": vmid, "name": name, "pool": pool,
+            "storage": storage, "bridge": bridge, "cores": cores, "memory_mb": mem, "disk_gb": disk_gb, "start": start}
+
+
+def propose_image(store: ApprovalStore, plan):
+    return store.propose("download_image", {"url": plan["url"], "storage": plan["storage"]}, plan)
+
+
+def propose_template(store: ApprovalStore, plan):
+    return store.propose("build_template", {"vmid": plan["vmid"], "pool": plan["pool"], "bridges": [plan["bridge"]],
+        "storage": plan["disk_storage"], "vcpus": plan["cores"], "memory_gb": plan["memory_mb"] // 1024,
+        "disk_gb": plan["boot_disk_gb"]}, plan)
+
+
+def propose_clone(store: ApprovalStore, plan):
+    return store.propose("clone_template", {"vmid": plan["vmid"], "pool": plan["pool"], "bridges": [plan["bridge"]],
+        "storage": plan["storage"], "vcpus": plan["cores"], "memory_gb": plan["memory_mb"] // 1024,
+        "disk_gb": plan["disk_gb"]}, plan)
+
+
+# ---------- execution
+def _guard(op_id, plan, store, rebuild):
+    store.authorize_execution(op_id, plan)
+    if rebuild() != plan:
+        raise PreflightError("environment changed since approval; re-plan")
+
+
+def execute_image(op_id, plan, store, writer: ProxmoxWriter, px, audit: AuditLog):
+    _guard(op_id, plan, store, lambda: plan_image(px, plan["node"], plan["storage"], plan["url"], plan["filename"], plan["sha256"]))
+    try:
+        upid = writer.download_url(plan["node"], plan["storage"], plan["url"], plan["filename"], plan["sha256"])
+    except httpx.HTTPStatusError as e:
+        if 400 <= e.response.status_code < 500:
+            store.release(op_id, f"rejected {e.response.status_code}: {e.response.text[:200]}")
+        raise
+    _wait(px, plan["node"], upid, timeout=1800)
+    audit.record(event="executed", op_id=op_id, action="download_image", file=plan["filename"])
+    return f"{plan['storage']}:import/{plan['filename']}"
+
+
+def template_params(p: dict) -> dict:
+    return {"vmid": p["vmid"], "name": p["name"], "pool": p["pool"], "ostype": "l26", "machine": "q35", "bios": "seabios",
+            "cpu": p["cpu"], "cores": p["cores"], "memory": p["memory_mb"], "scsihw": "virtio-scsi-single",
+            "scsi0": f"{p['disk_storage']}:0,import-from={p['image_volid']},discard=on,iothread=1",
+            "ide2": f"{p['disk_storage']}:cloudinit", "boot": "order=scsi0", "net0": f"virtio,bridge={p['bridge']}",
+            "agent": "enabled=1", "ciuser": p["ciuser"], "sshkeys": quote(p["sshkey"], safe=""),
+            "ipconfig0": "ip=dhcp", "ciupgrade": 0, "serial0": "socket", "tags": "plm"}
+
+
+def execute_template(op_id, plan, store, writer, px, state: StateStore, audit):
+    rebuild = lambda: plan_template(px, plan["node"], vmid=plan["vmid"], name=plan["name"], image_volid=plan["image_volid"],
+        disk_storage=plan["disk_storage"], bridge=plan["bridge"], ciuser=plan["ciuser"], sshkey=plan["sshkey"],
+        pool=plan["pool"], profile=plan["profile"])
+    _guard(op_id, plan, store, rebuild)
+    n, vmid = plan["node"], plan["vmid"]
+    try:
+        try:
+            upid = writer.create_vm(n, template_params(plan))
+        except httpx.HTTPStatusError as e:
+            if 400 <= e.response.status_code < 500:
+                store.release(op_id, f"rejected {e.response.status_code}: {e.response.text[:200]}")
+            raise
+        _wait(px, n, upid)
+        _wait(px, n, writer.resize_disk(n, vmid, "scsi0", f"{plan['boot_disk_gb']}G"))
+        _wait(px, n, writer.convert_to_template(n, vmid))
+        cfg = px.vm_config(n, vmid)
+        if not cfg.get("template"):
+            raise RuntimeError("verification failed: VM is not a template")
+    except Exception as e:  # a half-built VM may exist; leave it for a human, never auto-delete
+        audit.record(event="execute_failed", op_id=op_id, vmid=vmid, error=str(e)[:300])
+        raise
+    s = state.load()
+    s["resources"][plan["name"]] = {"type": "template", "provider": "proxmox", "vmid": vmid, "managed": True,
+                                    "profile": plan["profile"], "image": plan["image_volid"], "network": plan["bridge"]}
+    s["operations"][op_id] = {"action": "build_template", "result": "ok"}
+    state.save(s)
+    audit.record(event="executed", op_id=op_id, action="build_template", vmid=vmid)
+    return cfg
+
+
+def execute_clone(op_id, plan, store, writer, px, state, audit, ip_timeout=300, sleep=time.sleep):
+    rebuild = lambda: plan_clone(px, plan["node"], template_vmid=plan["template_vmid"], vmid=plan["vmid"], name=plan["name"],
+                                 pool=plan["pool"], disk_gb=plan["disk_gb"], start=plan["start"])
+    _guard(op_id, plan, store, rebuild)
+    n, vmid = plan["node"], plan["vmid"]
+    try:
+        try:
+            upid = writer.clone_vm(n, plan["template_vmid"], vmid, plan["name"], plan["pool"], plan["storage"])
+        except httpx.HTTPStatusError as e:
+            if 400 <= e.response.status_code < 500:
+                store.release(op_id, f"rejected {e.response.status_code}: {e.response.text[:200]}")
+            raise
+        _wait(px, n, upid)
+        _wait(px, n, writer.resize_disk(n, vmid, "scsi0", f"{plan['disk_gb']}G"))
+        ips = None
+        if plan["start"]:
+            _wait(px, n, writer.start_vm(n, vmid))
+            deadline = time.monotonic() + ip_timeout
+            while not ips and time.monotonic() < deadline:
+                sleep(5)
+                ips = px.guest_ips(n, vmid)
+    except Exception as e:
+        audit.record(event="execute_failed", op_id=op_id, vmid=vmid, error=str(e)[:300])
+        raise
+    mac = px.vm_config(n, vmid)["net0"].split("=")[1].split(",")[0]
+    s = state.load()
+    s["resources"][plan["name"]] = {"type": "vm", "provider": "proxmox", "vmid": vmid, "managed": True,
+                                    "template": plan["template_vmid"], "network": plan["bridge"], "storage": plan["storage"]}
+    s["operations"][op_id] = {"action": "clone_template", "result": "ok"}
+    state.save(s)
+    audit.record(event="executed", op_id=op_id, action="clone_template", vmid=vmid, ips=ips)
+    return {"vmid": vmid, "mac": mac, "ips": ips}

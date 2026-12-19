@@ -3,7 +3,9 @@ import getpass
 import json
 import sys
 
-from . import config, runtime, storage
+from pathlib import Path
+
+from . import config, runtime, storage, vms
 from .proxmox import ProxmoxClient
 
 
@@ -16,6 +18,11 @@ def node_name(px: ProxmoxClient) -> str:
     if len(nodes) != 1:
         sys.exit("multiple nodes: set proxmox.node in config")
     return nodes[0]["node"]
+
+
+def _show(op, plan):
+    print(json.dumps({k: op[k] for k in ("op_id", "status", "reason", "plan_hash")}, indent=2))
+    print(json.dumps({k: v for k, v in plan.items() if k != "sshkey"} | ({"sshkey": plan["sshkey"].split()[0] + " ..."} if "sshkey" in plan else {}), indent=2))
 
 
 def main(argv=None):
@@ -62,8 +69,38 @@ def main(argv=None):
         st = storage.execute_content(a[1], op["plan"], s, storage.ProxmoxWriter(config.load_provisioning()),
                                      px, runtime.audit())
         print("content now:", st.get("content"))
+    elif a[:1] == ["plan-image"] and len(a) == 5:  # plm plan-image <storage> <url> <filename> <sha256>
+        px = ProxmoxClient(config.load().proxmox)
+        plan = vms.plan_image(px, node_name(px), *a[1:])
+        _show(vms.propose_image(s, plan), plan)
+    elif a[:1] == ["plan-template"] and len(a) == 4:  # plm plan-template <name> <image-volid> <bridge>
+        px = ProxmoxClient(config.load().proxmox)
+        d, pol = runtime.raw_config()["vm_defaults"], runtime.approvals().policy
+        plan = vms.plan_template(px, node_name(px), vmid=vms.next_vmid(px, pol.managed_vmid_range), name=a[1],
+                                 image_volid=a[2], bridge=a[3], ciuser=d["ciuser"], pool=pol.pool,
+                                 disk_storage=d["disk_storage"], sshkey=Path(d["ssh_public_key_file"]).expanduser().read_text())
+        _show(vms.propose_template(s, plan), plan)
+    elif a[:1] == ["plan-clone"] and len(a) in (3, 4):  # plm plan-clone <template-vmid> <name> [disk_gb]
+        px = ProxmoxClient(config.load().proxmox)
+        pol = runtime.approvals().policy
+        plan = vms.plan_clone(px, node_name(px), template_vmid=int(a[1]), vmid=vms.next_vmid(px, pol.managed_vmid_range),
+                              name=a[2], pool=pol.pool, disk_gb=int(a[3]) if len(a) == 4 else vms.PROFILES["small-linux"][2])
+        _show(vms.propose_clone(s, plan), plan)
+    elif a[:1] == ["execute"] and len(a) == 2:  # runs an approved op, dispatching on its action
+        op = json.loads(s._p(a[1]).read_text())
+        px = ProxmoxClient(config.load().proxmox)
+        w = storage.ProxmoxWriter(config.load_provisioning())
+        act, plan = op["action"], op["plan"]
+        if act == "download_image":
+            print("image:", vms.execute_image(a[1], plan, s, w, px, runtime.audit()))
+        elif act == "build_template":
+            vms.execute_template(a[1], plan, s, w, px, runtime.state(), runtime.audit()); print("template ready:", plan["vmid"])
+        elif act == "clone_template":
+            print(json.dumps(vms.execute_clone(a[1], plan, s, w, px, runtime.state(), runtime.audit())))
+        else:
+            sys.exit(f"no executor for {act}")
     else:
-        sys.exit("usage: plm pending | show <op> | approve <op> [--confirm <hash8>] | plan-storage <serial> <name> | execute-storage <op> | plan-content <storage> <csv|none> | execute-content <op>")
+        sys.exit("usage: plm pending | show <op> | approve <op> [--confirm <hash8>] | plan-storage <serial> <name> | execute-storage <op> | plan-content <storage> <csv|none> | execute-content <op> | plan-image|plan-template|plan-clone ... | execute <op>")
 
 
 if __name__ == "__main__":

@@ -32,6 +32,15 @@ class ProxmoxClient:
     def disks(self, node): return self.get(f"/nodes/{node}/disks/list")
     def networks(self, node): return self.get(f"/nodes/{node}/network")
     def status(self, node): return self.get(f"/nodes/{node}/status")
+    def guest_ips(self, node, vmid):
+        """IPv4 addresses reported by the guest agent, or None if the agent is not answering."""
+        try:
+            ifs = self.get(f"/nodes/{node}/qemu/{vmid}/agent/network-get-interfaces")["result"]
+        except httpx.HTTPError:
+            return None
+        return [a["ip-address"] for i in ifs if i["name"] != "lo" for a in i.get("ip-addresses", [])
+                if a["ip-address-type"] == "ipv4"]
+
     def vm_config(self, node, vmid): return self.get(f"/nodes/{node}/qemu/{vmid}/config")
     def vm_status(self, node, vmid): return self.get(f"/nodes/{node}/qemu/{vmid}/status/current")
     def snapshots(self, node, vmid): return self.get(f"/nodes/{node}/qemu/{vmid}/snapshot")

@@ -31,6 +31,32 @@ class ProxmoxWriter:
         r.raise_for_status()
         return r.json()["data"]  # UPID
 
+    # --- Phase 4: managed VM lifecycle. Each method is one fixed endpoint; no generic request method.
+    def _task(self, r: httpx.Response):
+        r.raise_for_status()
+        return r.json().get("data")  # UPID for async calls, else None
+
+    def download_url(self, node: str, storage: str, url: str, filename: str, sha256: str):
+        return self._task(self._http.post(f"/nodes/{node}/storage/{storage}/download-url", data={
+            "url": url, "filename": filename, "content": "import",
+            "checksum": sha256, "checksum-algorithm": "sha256"}))
+
+    def create_vm(self, node: str, params: dict):
+        return self._task(self._http.post(f"/nodes/{node}/qemu", data=params))
+
+    def convert_to_template(self, node: str, vmid: int):
+        return self._task(self._http.post(f"/nodes/{node}/qemu/{vmid}/template"))
+
+    def clone_vm(self, node: str, template: int, vmid: int, name: str, pool: str, storage: str):
+        return self._task(self._http.post(f"/nodes/{node}/qemu/{template}/clone", data={
+            "newid": vmid, "name": name, "pool": pool, "storage": storage, "full": 1}))
+
+    def resize_disk(self, node: str, vmid: int, disk: str, size: str):
+        return self._task(self._http.put(f"/nodes/{node}/qemu/{vmid}/resize", data={"disk": disk, "size": size}))
+
+    def start_vm(self, node: str, vmid: int):
+        return self._task(self._http.post(f"/nodes/{node}/qemu/{vmid}/status/start"))
+
     def set_storage_content(self, storage: str, content: list[str]) -> None:
         r = self._http.put(f"/storage/{storage}", data={"content": ",".join(content)})
         r.raise_for_status()
