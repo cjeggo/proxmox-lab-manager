@@ -47,6 +47,9 @@ class OPNsenseWriter:
     def del_rule(self, uuid: str): self._post(f"/firewall/filter/delRule/{uuid}")
     def apply(self): self._post("/firewall/filter/apply")
     def del_alias(self, uuid: str): self._post(f"/firewall/alias/delItem/{uuid}")
+    def add_dns_host(self, host: dict): return self._post("/unbound/settings/addHostOverride", {"host": host})["uuid"]
+    def del_dns_host(self, uuid: str): self._post(f"/unbound/settings/delHostOverride/{uuid}")
+    def reconfigure_dns(self): self._post("/unbound/service/reconfigure")
     def add_nat_rule(self, rule: dict): return self._post("/firewall/d_nat/addRule", {"rule": rule})["uuid"]
     def del_nat_rule(self, uuid: str): self._post(f"/firewall/d_nat/delRule/{uuid}")
 
@@ -282,3 +285,59 @@ def execute_unpublish(op_id, plan, store, writer, op, state, audit, backups, mgm
         raise RuntimeError(f"verification failed after removing forward. Config backup: {backup}")
     s = state.load(); s["resources"].pop(f"publish:{plan['name']}", None); state.save(s)
     audit.record(event="executed", op_id=op_id, action="unpublish_service", uuid=plan["uuid"], backup=str(backup))
+
+
+# ---------- DNS host records (names for lab VMs; Unbound host overrides)
+def plan_dns(op: OPNsenseClient, *, hostname, domain, server) -> dict:
+    ifs = op.interfaces()
+    rows = ifs.get("rows", ifs) if isinstance(ifs, dict) else ifs
+    fw = sorted({r["addr4"].split("/")[0] for r in rows if r.get("addr4") and not r["addr4"].startswith("127.")})
+    if any(r.get("hostname") == hostname and r.get("domain") == domain for r in op.search("/unbound/settings/searchHostOverride")["rows"]):
+        raise PreflightError(f"a record for {hostname}.{domain} already exists")
+    return {"hostname": hostname, "domain": domain, "server": server, "firewall_ips": fw}
+
+
+def plan_delete_dns(op: OPNsenseClient, state: StateStore, fqdn: str) -> dict:
+    res = state.load()["resources"].get(f"dns:{fqdn}")
+    if not res:
+        raise PreflightError(f"no manager-owned DNS record '{fqdn}'")
+    return {"fqdn": fqdn, "uuid": res["uuid"]}
+
+
+def propose_dns(store: ApprovalStore, plan): return store.propose("create_dns_record", {k: plan[k] for k in ("hostname", "domain", "server", "firewall_ips")}, plan)
+def propose_delete_dns(store: ApprovalStore, plan): return store.propose("delete_dns_record", {"owned": True}, plan)
+
+
+def execute_dns(op_id, plan, store, writer, op, state, audit, backups, mgmt_check):
+    store.authorize_execution(op_id, plan)
+    backup = _backup(writer, backups, audit, op_id)
+    before = op.interface_state()
+    uuid = writer.add_dns_host({"enabled": "1", "hostname": plan["hostname"], "domain": plan["domain"], "rr": "A", "server": plan["server"],
+                                "addptr": "0", "description": TAG + "lab VM"})
+    present = lambda: any(r["uuid"] == uuid for r in op.search("/unbound/settings/searchHostOverride")["rows"])
+    try:
+        writer.reconfigure_dns()
+        if not (present() and op.interface_state() == before and mgmt_check()):
+            raise RuntimeError("verification failed after reconfigure")
+    except Exception as e:
+        audit.record(event="execute_failed", op_id=op_id, error=str(e)[:300], dns=uuid, backup=str(backup))
+        try:
+            writer.del_dns_host(uuid); writer.reconfigure_dns()
+            undone = not present()
+        except Exception:  # noqa: BLE001
+            undone = False
+        raise RuntimeError(f"{e}. {'Record removed again.' if undone else 'UNDO NOT VERIFIED - check the firewall.'} Config backup: {backup}") from e
+    s = state.load(); s["resources"][f"dns:{plan['hostname']}.{plan['domain']}"] = {"type": "dns_record", "uuid": uuid, "managed": True, "server": plan["server"]}
+    state.save(s)
+    audit.record(event="executed", op_id=op_id, action="create_dns_record", name=f"{plan['hostname']}.{plan['domain']}", backup=str(backup))
+    return {"uuid": uuid}
+
+
+def execute_delete_dns(op_id, plan, store, writer, op, state, audit, backups, mgmt_check):
+    store.authorize_execution(op_id, plan)
+    _backup(writer, backups, audit, op_id)
+    writer.del_dns_host(plan["uuid"]); writer.reconfigure_dns()
+    if any(r["uuid"] == plan["uuid"] for r in op.search("/unbound/settings/searchHostOverride")["rows"]) or not mgmt_check():
+        raise RuntimeError("verification failed after removing the record")
+    s = state.load(); s["resources"].pop(f"dns:{plan['fqdn']}", None); state.save(s)
+    audit.record(event="executed", op_id=op_id, action="delete_dns_record", name=plan["fqdn"])

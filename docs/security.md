@@ -29,6 +29,13 @@ pointing it at anything you care about.
   internet, the home network or the firewall.
 - Publishing is a single-port forward from the configured LAN to one manager-built VM.
 
+## DNS and DHCP
+- The firewall's resolver and DHCP are enabled only on the segments you choose. **Do not enable them on an isolated
+  segment**: a resolver there is a data-exfiltration channel (DNS tunnelling) from a deliberately vulnerable VM.
+  Provisioning uses static addresses, and the egress window uses a public resolver only while it is open.
+- With `policy.dns_domains` set, the manager adds `<vm>.<domain>` host records for the VMs it builds (and removes them on
+  teardown). Records may not point at the management network or the firewall. Off by default.
+
 ## Deliberate exceptions to "no SSH / least privilege" (and why)
 - `plm bake` SSHes to a **throwaway build VM it just created** (never the hypervisor or firewall) to bake the base
   template, with host-key checking off because the VM's key is new every time. The VM is deleted if the bake fails.

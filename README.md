@@ -44,6 +44,7 @@ uv run plm pending             # operations awaiting human approval
 uv run plm approve <op-id>     # human approval of an exact plan (type the hash prefix to confirm)
 uv run plm up <name> recipe=juice-shop          # build, provision, smoke-test and publish a VM end to end
 uv run plm up <name> network=<lab-network>      # plain VM on a lab network (static address, guest agent)
+uv run plm up <name> ...                        # also registers <name>.<domain> in the firewall DNS when policy.dns_domains is set
 uv run plm state-recover                       # restore the newest valid backup of a corrupt state file
 uv run plm verify                               # prove the lab is still safe (isolation, no open windows, published ports, drift)
 uv run plm allow attacker <vm> <port>           # let one lab network reach one port on one managed VM

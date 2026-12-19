@@ -44,6 +44,7 @@ class Ctx:
     publish_sources: list
     settle: object = lambda: time.sleep(3)
     capacity: dict | None = None
+    dns_domain: str | None = None   # first allowed DNS domain; None = do not register names
     lock_path: Path | None = None   # one build at a time across sessions (VMID allocation is not race-free otherwise)
     vendor: str | None = None   # cloud-init vendor snippet, e.g. <storage>:snippets/plm-vendor.yaml
 
@@ -204,11 +205,26 @@ def _stand_up(ctx: Ctx, *, name, recipe=None, network=None, vulnerable=None, pub
         wan = next(r["addr4"].split("/")[0] for r in (ifs.get("rows", ifs) if isinstance(ifs, dict) else ifs) if r.get("identifier") == "wan")
         out["url"] = f"http://{wan}:{publish}/"
         out["steps"].append("published; " + tcp_http_check(wan, publish, sleep=sleep) + " from the LAN")
+    out["steps"].append(register_name(ctx, name, out["ip"]))
     splan = vms.plan_snapshot(ctx.px, ctx.node, vmid, "clean-build")
     soid = _auto(vms.propose_snapshot(ctx.store, splan), "snapshot")
     vms.execute_snapshot(soid, splan, ctx.store, ctx.pw, ctx.px, ctx.audit)
     out["steps"].append("snapshot 'clean-build' taken")
     return out
+
+
+def register_name(ctx: Ctx, name, ip) -> str:
+    """Give the VM a name (<name>.<domain>) in the firewall's DNS so lab clients can find it. Best effort: a naming problem
+    never fails a build that otherwise works."""
+    if not ctx.dns_domain or not ip:
+        return "dns: not configured, skipped"
+    try:
+        plan = firewall.plan_dns(ctx.op, hostname=name, domain=ctx.dns_domain, server=ip)
+        oid = _auto(firewall.propose_dns(ctx.store, plan), f"DNS name {name}.{ctx.dns_domain}")
+        firewall.execute_dns(oid, plan, ctx.store, ctx.ow, ctx.op, ctx.state, ctx.audit, ctx.backups, ctx.mgmt_check)
+        return f"dns: {name}.{ctx.dns_domain} -> {ip}"
+    except Exception as e:  # noqa: BLE001
+        return f"dns: not registered ({str(e)[:100]})"
 
 
 def tear_down(ctx: Ctx, name) -> dict:
@@ -222,6 +238,11 @@ def tear_down(ctx: Ctx, name) -> dict:
         oid = _auto(firewall.propose_unpublish(ctx.store, plan), "unpublish")
         firewall.execute_unpublish(oid, plan, ctx.store, ctx.ow, ctx.op, ctx.state, ctx.audit, ctx.backups, ctx.mgmt_check, settle=ctx.settle)
         done.append("unpublished")
+    for key in [k for k in ctx.state.load()["resources"] if k.startswith("dns:") and k.split(":", 1)[1].split(".")[0] == name]:
+        plan = firewall.plan_delete_dns(ctx.op, ctx.state, key[4:])
+        oid = _auto(firewall.propose_delete_dns(ctx.store, plan), "delete DNS record")
+        firewall.execute_delete_dns(oid, plan, ctx.store, ctx.ow, ctx.op, ctx.state, ctx.audit, ctx.backups, ctx.mgmt_check)
+        done.append("DNS name removed")
     plan = vms.plan_delete(ctx.px, ctx.node, res["vmid"])
     oid = _auto(vms.propose_delete(ctx.store, plan), f"delete VM '{name}'")
     vms.execute_delete(oid, plan, ctx.store, ctx.pw, ctx.px, ctx.state, ctx.audit)
@@ -256,7 +277,7 @@ def build_ctx(template_name: str | None = None) -> Ctx:
     return Ctx(node=node_name(px), px=px, pw=ProxmoxWriter(config.load_provisioning()), op=oc, ow=firewall.OPNsenseWriter(cfg.opnsense),
                store=store, state=runtime.state(), audit=runtime.audit(), backups=runtime.DATA / "backups",
                networks=raw.get("networks", {}), pool=pol.pool, vmid_range=pol.managed_vmid_range, template_vmid=cands[0]["vmid"],
-               mgmt_check=lambda: bool(px.version()) and bool(oc.system_status()), publish_sources=list(pol.publish_sources), capacity=pol.capacity, lock_path=runtime.DATA / "build.lock",
+               mgmt_check=lambda: bool(px.version()) and bool(oc.system_status()), publish_sources=list(pol.publish_sources), capacity=pol.capacity, dns_domain=(sorted(pol.dns_domains) or [None])[0], lock_path=runtime.DATA / "build.lock",
                vendor=raw.get("vm_defaults", {}).get("vendor_snippet"))
 
 

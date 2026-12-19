@@ -42,6 +42,7 @@ class Policy:
     isolated_interfaces: dict[str, str] = field(default_factory=dict)  # contained OPNsense interface -> its CIDR
     management_cidrs: list[str] = field(default_factory=list)    # networks lab rules must never open access to
     egress_ports: set[str] = field(default_factory=lambda: {"53", "80", "443"})  # what a provisioning egress window may open
+    dns_domains: set[str] = field(default_factory=set)           # domains the manager may add host records under (empty = DNS off)
     publish_sources: list[str] = field(default_factory=list)     # networks a published service may be reachable from
     storage_roles: dict[str, str] = field(default_factory=dict)  # storage id -> fast | host | bulk
     disk_allowlist: set[str] = field(default_factory=set)        # disk serial numbers that may be formatted
@@ -69,7 +70,7 @@ class Policy:
         handler = {
             "download_image": self._download_image, "set_storage_content": self._storage_content,
             "create_directory_storage": self._format_disk, "create_firewall_alias": self._alias,
-            "delete_firewall_alias": self._alias_delete, "create_firewall_rule": self._rule,
+            "delete_firewall_alias": self._alias_delete, "create_dns_record": self._dns, "delete_dns_record": self._dns_delete, "create_firewall_rule": self._rule,
             "delete_firewall_rule": self._rule_delete, "publish_service": self._publish,
             "unpublish_service": self._unpublish,
         }.get(action)
@@ -183,6 +184,22 @@ class Policy:
                     return PROHIBITED, f"'{iface}' is a contained segment: traffic may not leave it except via an egress window"
         return AUTO, "lab rule that keeps management, the firewall and contained segments protected"
 
+    def _dns(self, t):  # a name for a lab VM: harmless data, but never a name that points at management or the firewall
+        if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?", t.get("hostname", "")):
+            return PROHIBITED, "hostnames are lowercase letters, digits and hyphens"
+        if t.get("domain") not in self.dns_domains:
+            return PROHIBITED, "domain is not in the manager's DNS allowlist"
+        try:
+            ip = ipaddress.ip_address(t.get("server", ""))
+        except ValueError:
+            return PROHIBITED, "server must be an IP address"
+        if any(ip in n for n in _nets(self.management_cidrs)) or str(ip) in t.get("firewall_ips", []):
+            return PROHIBITED, "a record may not point at the management network or the firewall"
+        return AUTO, "host record for a lab VM under an allowed domain"
+
+    def _dns_delete(self, t):
+        return (AUTO, "manager-created record") if t.get("owned") else (PROHIBITED, "record was not created by the manager")
+
     def _publish(self, t):  # port-forward from the home LAN to one managed VM service
         try:
             src_ok = bool(self.publish_sources) and all(
@@ -213,7 +230,7 @@ def load_policy(raw: dict | None) -> Policy:
     """Build Policy from the `policy:` section of the private config. Missing keys keep safe defaults."""
     raw = raw or {}
     sets = ("protected_vmids", "protected_bridges", "image_sources", "attachable_bridges", "isolated_bridges",
-            "firewall_interfaces", "disk_allowlist", "egress_ports")
+            "firewall_interfaces", "disk_allowlist", "egress_ports", "dns_domains")
     lists = ("management_cidrs", "publish_sources")
     kw = {k: set(raw[k]) for k in sets if k in raw}
     kw |= {k: list(raw[k]) for k in lists if k in raw}

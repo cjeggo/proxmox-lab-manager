@@ -14,13 +14,13 @@ from proxmox_lab_manager.state import StateStore
 from proxmox_lab_manager.storage import PreflightError, ProxmoxWriter
 
 EP = Endpoint("http://opn.example.lan", {"key": "k", "secret": "s"})
-POL = dict(publish_sources=["192.0.2.0/24"], pool="plm", managed_vmid_range=(1200, 1999))
+POL = dict(publish_sources=["192.0.2.0/24"], pool="plm", managed_vmid_range=(1200, 1999), dns_domains={"lab"}, management_cidrs=["192.0.2.0/24"])
 
 
 class Opn:
     def __init__(self):
         self.nat, self.posts, self.aliases = [], [], [{"name": "plm_x", "content": "198.51.100.7", "uuid": "al1"}]
-        self.rules, self.up = [], "up"
+        self.rules, self.up, self.dns = [], "up", []
 
     def __call__(self, req):
         path = req.url.path.removeprefix("/api"); self.posts.append((req.method, path))
@@ -34,6 +34,13 @@ class Opn:
             return httpx.Response(200, json={"rows": self.aliases})
         if path == "/core/backup/download/this":
             return httpx.Response(200, content=b"<config/>")
+        if path == "/unbound/settings/searchHostOverride":
+            return httpx.Response(200, json={"rows": self.dns})
+        if path == "/unbound/settings/addHostOverride":
+            h = json.loads(req.content)["host"]; self.dns.append({"uuid": "d1", "hostname": h["hostname"], "domain": h["domain"], "server": h["server"]})
+            return httpx.Response(200, json={"result": "saved", "uuid": "d1"})
+        if path.startswith("/unbound/settings/delHostOverride"):
+            self.dns.clear(); return httpx.Response(200, json={"result": "deleted"})
         if path == "/firewall/d_nat/addRule":
             self.body = json.loads(req.content)["rule"]; self.nat.append({"uuid": "n1", "descr": self.body["descr"], "destination.port": self.body["destination"]["port"], "interface": "wan"})
             return httpx.Response(200, json={"result": "saved", "uuid": "n1"})
@@ -150,3 +157,43 @@ def test_cicustom_only_allows_a_vendor_snippet():
 
 def test_nat_port_reads_the_dotted_shape_opnsense_really_returns():
     assert firewall.nat_port({"destination.port": "3000"}) == "3000" and firewall.nat_port({"destination_port": "22"}) == "22"
+
+
+# ---- DNS host records
+def dns(op, **kw):
+    base = dict(hostname="web", domain="lab", server="203.0.113.20")
+    return firewall.plan_dns(op, **{**base, **kw})
+
+
+def test_dns_record_is_added_verified_recorded_and_removed(env):
+    f, op, w, store, state, a, bk = env
+    plan = dns(op); p = firewall.propose_dns(store, plan)
+    assert p["status"] == "approved"
+    firewall.execute_dns(p["op_id"], plan, store, w, op, state, a, bk, lambda: True)
+    assert f.dns == [{"uuid": "d1", "hostname": "web", "domain": "lab", "server": "203.0.113.20"}]
+    assert "dns:web.lab" in state.load()["resources"]
+    with pytest.raises(PreflightError, match="already exists"):
+        dns(op)
+    d = firewall.plan_delete_dns(op, state, "web.lab"); q = firewall.propose_delete_dns(store, d)
+    firewall.execute_delete_dns(q["op_id"], d, store, w, op, state, a, bk, lambda: True)
+    assert f.dns == [] and "dns:web.lab" not in state.load()["resources"]
+    with pytest.raises(PreflightError, match="no manager-owned"):
+        firewall.plan_delete_dns(op, state, "ghost.lab")
+
+
+def test_dns_record_undoes_itself_when_verification_fails(env):
+    f, op, w, store, state, a, bk = env
+    plan = dns(op); p = firewall.propose_dns(store, plan)
+    with pytest.raises(RuntimeError, match="Record removed again"):
+        firewall.execute_dns(p["op_id"], plan, store, w, op, state, a, bk, lambda: False)
+    assert f.dns == [] and "dns:web.lab" not in state.load()["resources"]
+
+
+@pytest.mark.parametrize("kw", [dict(domain="corp"), dict(hostname="Bad_Name"), dict(server="192.0.2.50"), dict(server="192.0.2.1"), dict(server="not-an-ip")])
+def test_dns_policy_refuses(env, kw):
+    f, op, w, store, state, a, bk = env
+    assert firewall.propose_dns(store, dns(op, **kw))["status"] == "denied"
+
+
+def test_dns_is_off_until_a_domain_is_configured():
+    assert Policy().classify("create_dns_record", {"hostname": "x", "domain": "lab", "server": "203.0.113.5"})[0] == PROHIBITED
