@@ -5,7 +5,8 @@ import sys
 
 from pathlib import Path
 
-from . import config, runtime, storage, vms
+from . import config, firewall, runtime, storage, vms
+from .opnsense import OPNsenseClient
 from .proxmox import ProxmoxClient
 
 
@@ -90,6 +91,18 @@ def main(argv=None):
         px = ProxmoxClient(config.load().proxmox)
         plan = vms.plan_delete(px, node_name(px), int(a[1]))
         _show(vms.propose_delete(s, plan), plan)
+    elif a[:1] == ["plan-alias"] and len(a) in (4, 5):  # plm plan-alias <name> <host|network|port> <content,csv> [description]
+        plan = firewall.plan_alias(OPNsenseClient(config.load().opnsense), a[1], a[2], a[3], a[4] if len(a) == 5 else a[1])
+        _show(firewall.propose_alias(s, plan), plan)
+    elif a[:1] == ["plan-rule"] and len(a) >= 2:  # plm plan-rule interface=opt1 action=block protocol=TCP source=any destination=any port=22 description=text [enabled=0]
+        kv = dict(x.split("=", 1) for x in a[1:])
+        plan = firewall.plan_rule(OPNsenseClient(config.load().opnsense), interface=kv["interface"], action=kv["action"],
+                                  protocol=kv.get("protocol", "any"), source=kv.get("source", "any"), destination=kv.get("destination", "any"),
+                                  destination_port=kv.get("port", ""), description=kv["description"], enabled=kv.get("enabled", "1") == "1")
+        _show(firewall.propose_rule(s, plan), plan)
+    elif a[:1] == ["plan-delete-rule"] and len(a) == 2:
+        plan = firewall.plan_delete_rule(OPNsenseClient(config.load().opnsense), runtime.state(), a[1])
+        _show(firewall.propose_delete_rule(s, plan), plan)
     elif a[:1] == ["execute"] and len(a) == 2:  # runs an approved op, dispatching on its action
         op = json.loads(s._p(a[1]).read_text())
         px = ProxmoxClient(config.load().proxmox)
@@ -99,6 +112,16 @@ def main(argv=None):
             print("image:", vms.execute_image(a[1], plan, s, w, px, runtime.audit(), runtime.state()))
         elif act == "build_template":
             vms.execute_template(a[1], plan, s, w, px, runtime.state(), runtime.audit()); print("template ready:", plan["vmid"])
+        elif act in ("create_firewall_alias", "create_firewall_rule", "delete_firewall_rule"):
+            cfg = config.load(); ow = firewall.OPNsenseWriter(cfg.opnsense); oc = OPNsenseClient(cfg.opnsense)
+            mgmt = lambda: bool(px.version()) and bool(oc.system_status())  # both control planes still answer
+            args = (a[1], plan, s, ow, oc, runtime.state(), runtime.audit(), runtime.DATA / "backups")
+            if act == "create_firewall_alias":
+                print("alias uuid:", firewall.execute_alias(*args))
+            elif act == "create_firewall_rule":
+                print(json.dumps(firewall.execute_rule(*args, mgmt)))
+            else:
+                firewall.execute_delete_rule(*args, mgmt); print("rule removed")
         elif act == "delete_vm":
             vms.execute_delete(a[1], plan, s, w, px, runtime.state(), runtime.audit()); print("deleted:", plan["vmid"])
         elif act == "clone_template":
@@ -106,7 +129,7 @@ def main(argv=None):
         else:
             sys.exit(f"no executor for {act}")
     else:
-        sys.exit("usage: plm pending | show <op> | approve <op> [--confirm <hash8>] | plan-storage <serial> <name> | execute-storage <op> | plan-content <storage> <csv|none> | execute-content <op> | plan-image|plan-template|plan-clone ... | plan-delete <vmid> | execute <op>")
+        sys.exit("usage: plm pending | show <op> | approve <op> [--confirm <hash8>] | plan-storage <serial> <name> | execute-storage <op> | plan-content <storage> <csv|none> | execute-content <op> | plan-image|plan-template|plan-clone ... | plan-delete <vmid> | plan-alias|plan-rule|plan-delete-rule ... | execute <op>")
 
 
 if __name__ == "__main__":

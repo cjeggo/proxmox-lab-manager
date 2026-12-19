@@ -45,6 +45,14 @@ class OPNsenseClient:
             except httpx.HTTPError as e:
                 out[name] = {"error": str(e)[:80]}
         return out
+    def rule(self, uuid): return self.get(f"/firewall/filter/getRule/{uuid}")["rule"]
+    def alias_rows(self): return self.aliases()["rows"]
+    def interface_state(self):
+        """{device: status} for every interface, used to compare before/after an apply."""
+        info = self.interfaces()
+        rows = info.get("rows", info) if isinstance(info, dict) else info
+        return {r["device"]: r.get("status") for r in rows}
+
     def system_status(self): return self.get("/core/system/status")
     def firewall_stats(self): return self.get("/diagnostics/firewall/stats")
     def interface_stats(self): return self.get("/diagnostics/interface/get_interface_statistics")
