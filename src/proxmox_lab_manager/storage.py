@@ -60,6 +60,9 @@ class ProxmoxWriter:
     def stop_vm(self, node: str, vmid: int):
         return self._task(self._http.post(f"/nodes/{node}/qemu/{vmid}/status/stop"))
 
+    def shutdown_vm(self, node: str, vmid: int):  # graceful (ACPI), unlike stop_vm
+        return self._task(self._http.post(f"/nodes/{node}/qemu/{vmid}/status/shutdown", data={"timeout": 120}))
+
     def delete_vm(self, node: str, vmid: int):
         # purge removes the VM from backup jobs/HA; destroy-unreferenced-disks removes its disks
         return self._task(self._http.delete(f"/nodes/{node}/qemu/{vmid}",

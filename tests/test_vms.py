@@ -142,4 +142,4 @@ def test_writer_surface_is_exactly_the_reviewed_set():
     public = sorted(m for m in dir(ProxmoxWriter) if not m.startswith("_"))
     public.remove("CONFIG_KEYS")
     assert public == ["agent_exec", "agent_exec_status", "clone_vm", "configure_vm", "convert_to_template", "create_directory_storage", "create_vm", "delete_snapshot", "delete_vm",
-                      "download_url", "resize_disk", "rollback_vm", "set_storage_content", "snapshot_vm", "start_vm", "stop_vm"]
+                      "download_url", "resize_disk", "rollback_vm", "set_storage_content", "shutdown_vm", "snapshot_vm", "start_vm", "stop_vm"]

@@ -20,7 +20,7 @@ ALWAYS_PROHIBITED = {"format_disk", "repartition_disk", "delete_storage_pool", "
                      "modify_wan", "change_default_route", "disable_firewall", "remove_approval_controls", "bypass_policy"}
 BULK_CONTENT = {"iso", "vztmpl", "backup", "import", "snippets"}  # never on fast or host-only storage
 # actions on a VM the manager owns (VMID in range and in the pool): all recoverable by re-provisioning
-VM_ACTIONS = {"delete_vm", "start_vm", "stop_vm", "reboot_vm", "snapshot_vm", "restore_snapshot", "resize_disk",
+VM_ACTIONS = {"delete_vm", "start_vm", "shutdown_vm", "stop_vm", "reboot_vm", "snapshot_vm", "restore_snapshot", "resize_disk",
               "configure_vm", "vm_exec"}
 VM_CREATE = {"build_template", "clone_template", "create_vm"}
 
@@ -60,6 +60,8 @@ class Policy:
             return PROHIBITED, f"bridge {t['bridge']} is protected"
         if action in VM_CREATE:
             return self._vm_create(t)
+        if action == "start_vm" and not self.managed(t):
+            return AUTO, "starting an existing VM is harmless and reversible"
         if action in VM_ACTIONS:
             return (AUTO, "managed VM; recoverable by re-provisioning") if self.managed(t) else \
                    (APPROVAL, "VM is not owned by the manager")

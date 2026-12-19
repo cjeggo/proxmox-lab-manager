@@ -114,7 +114,7 @@ def test_managed_vm_actions_are_auto_and_foreign_ones_need_a_human():
     p = Policy(**POL, protected_vmids={106})
     for act in ("snapshot_vm", "restore_snapshot", "start_vm", "stop_vm", "delete_vm", "resize_disk"):
         assert p.classify(act, {"vmid": 1300, "pool": "plm"})[0] == AUTO
-        assert p.classify(act, {"vmid": 100, "pool": ""})[0] == APPROVAL
+        assert p.classify(act, {"vmid": 100, "pool": ""})[0] == (AUTO if act == "start_vm" else APPROVAL)
         assert p.classify(act, {"vmid": 106, "pool": "plm"})[0] == PROHIBITED
 
 

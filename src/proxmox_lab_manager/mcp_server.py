@@ -1,8 +1,12 @@
 """MCP server: read-only discovery tools, plus provisioning for managed VMs (every step still goes through policy,
 the exact-plan engine and the audit log). There is deliberately no tool that approves anything."""
+import functools
 import logging
 
+import httpx
+
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from . import config, runtime
 from .opnsense import OPNsenseClient
@@ -10,6 +14,29 @@ from .proxmox import ProxmoxClient
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # request URLs can reveal private hosts
 mcp = MCPServer("proxmox-lab-manager")
+_EXPECTED = (RuntimeError, PermissionError, ValueError, KeyError, TimeoutError, OSError, httpx.HTTPError)
+_tool = mcp.tool
+
+
+def _readable_tool(*a, **k):
+    """Register a tool whose anticipated failures reach the model as text instead of a bare 'Error executing tool'."""
+    reg = _tool(*a, **k)
+
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapped(*args, **kw):
+            try:
+                return fn(*args, **kw)
+            except ToolError:
+                raise
+            except _EXPECTED as e:
+                hint = " (start Claude Code from a shell where `source ~/.zshrc` has exported the credentials)" if "environment variable" in str(e) else ""
+                raise ToolError(f"{type(e).__name__}: {str(e)[:400]}{hint}") from e
+        return reg(wrapped)
+    return deco
+
+
+mcp.tool = _readable_tool
 _clients: dict = {}
 
 
@@ -189,6 +216,24 @@ def vm_exec(name: str, script: str, timeout_s: int = 600) -> dict:
         return {"error": f"'{name}' is not a manager-owned VM"}
     ctx.audit.record(event="vm_exec", vm=name, vmid=res["vmid"], script_sha=__import__("hashlib").sha256(script.encode()).hexdigest())
     return guest.run(ctx.pw, ctx.node, res["vmid"], script, timeout=timeout_s)
+
+
+@mcp.tool()
+def power_vm(vmid: int, action: str) -> dict:
+    """Start (automatic) or gracefully shut down (needs a human unless the VM is manager-owned) any VM except the
+    firewall. Shutdown of an existing VM returns a pending operation: ask the user to run `plm approve` then `plm execute`."""
+    from . import vms
+    from .cli import node_name
+    from .storage import ProxmoxWriter
+    from . import config
+    if action not in ("start", "shutdown"):
+        raise ValueError("action must be 'start' or 'shutdown'")
+    store, px = runtime.approvals(), _px()
+    plan = vms.plan_power(px, node_name(px), vmid, action)
+    op = vms.propose_power(store, plan)
+    if op["status"] != "approved":
+        return {k: op[k] for k in ("op_id", "status", "reason", "plan_hash")}
+    return vms.execute_power(op["op_id"], plan, store, ProxmoxWriter(config.load_provisioning()), px, runtime.audit())
 
 
 @mcp.tool()

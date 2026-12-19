@@ -74,3 +74,28 @@ def test_unknown_recipe_and_network_are_refused(ctx):
 
 def test_private_nets_cover_the_rfc1918_ranges():
     assert provision.PRIVATE_NETS[:3] == [provision._n(10, 0, 8), provision._n(172, 16, 12), provision._n(192, 168, 16)]
+
+
+def test_power_tiers_and_plan(tmp_path):
+    from proxmox_lab_manager.policy import APPROVAL, AUTO, PROHIBITED
+    p = Policy(protected_vmids={106}, pool="plm", managed_vmid_range=(1200, 1999))
+    assert p.classify("start_vm", {"vmid": 100, "pool": ""})[0] == AUTO            # existing VM: starting is harmless
+    assert p.classify("shutdown_vm", {"vmid": 100, "pool": ""})[0] == APPROVAL     # might interrupt running work
+    assert p.classify("shutdown_vm", {"vmid": 1300, "pool": "plm"})[0] == AUTO
+    assert p.classify("start_vm", {"vmid": 106, "pool": ""})[0] == PROHIBITED       # the firewall is never touched
+
+
+def test_power_plan_refuses_noops_and_executes_with_verification():
+    class PX:
+        st = "stopped"
+        def resources(self, kind): return [{"vmid": 100, "name": "x", "status": self.st, "pool": ""}]
+        def vm_status(self, n, v): return {"status": "running"}
+    class W:
+        def start_vm(self, n, v): return None
+    px = PX()
+    plan = vms.plan_power(px, "n", 100, "start")
+    with pytest.raises(PreflightError):
+        vms.plan_power(px, "n", 100, "shutdown")                                    # already stopped
+    store = type("S", (), {"authorize_execution": lambda s, o, p: None})()
+    audit = type("A", (), {"record": lambda s, **k: None})()
+    assert vms.execute_power("op", plan, store, W(), px, audit, sleep=lambda s: None)["status"] == "running"

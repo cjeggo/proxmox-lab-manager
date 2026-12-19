@@ -290,3 +290,33 @@ def execute_snapshot(op_id, plan, store, writer, px, audit):
     call = {"snapshot": writer.snapshot_vm, "rollback": writer.rollback_vm}[plan["action"]]
     _wait(px, n, call(n, vmid, plan["name"]))
     audit.record(event="executed", op_id=op_id, action=plan["action"], vmid=vmid, snapshot=plan["name"])
+
+
+# ---------- power (start is automatic for any non-protected VM; graceful shutdown of VMs we do not own needs a human)
+def plan_power(px, node, vmid, action) -> dict:
+    r = next((r for r in _vm_rows(px) if r["vmid"] == vmid), None)
+    if not r or r.get("template"):
+        raise PreflightError(f"vm {vmid} not found or is a template")
+    want = {"start": "stopped", "shutdown": "running"}[action]
+    if r.get("status") != want:
+        raise PreflightError(f"vm {vmid} is {r.get('status')}; nothing to {action}")
+    return {"node": node, "vmid": vmid, "name": r.get("name"), "pool": r.get("pool"), "action": action}
+
+
+def propose_power(store: ApprovalStore, plan):
+    return store.propose({"start": "start_vm", "shutdown": "shutdown_vm"}[plan["action"]], {"vmid": plan["vmid"], "pool": plan["pool"]}, plan)
+
+
+def execute_power(op_id, plan, store, writer, px, audit, wait=60, sleep=time.sleep):
+    _guard(op_id, plan, store, lambda: plan_power(px, plan["node"], plan["vmid"], plan["action"]))
+    n, vmid = plan["node"], plan["vmid"]
+    _wait(px, n, getattr(writer, {"start": "start_vm", "shutdown": "shutdown_vm"}[plan["action"]])(n, vmid))
+    want = {"start": "running", "shutdown": "stopped"}[plan["action"]]
+    for _ in range(wait // 2):
+        if px.vm_status(n, vmid)["status"] == want:
+            break
+        sleep(2)
+    else:
+        raise RuntimeError(f"verification failed: vm {vmid} is not {want}")
+    audit.record(event="executed", op_id=op_id, action=plan["action"], vmid=vmid)
+    return {"vmid": vmid, "name": plan["name"], "status": want}

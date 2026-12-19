@@ -108,6 +108,10 @@ def main(argv=None):
         kv = dict(x.split("=", 1) for x in a[2:])
         print(json.dumps(provision.stand_up(provision.build_ctx(), name=a[1], recipe=kv.get("recipe"), network=kv.get("network"),
               publish=int(kv["publish"]) if "publish" in kv else None, disk_gb=int(kv["disk"]) if "disk" in kv else None), indent=2))
+    elif a[:1] == ["power"] and len(a) == 3 and a[2] in ("start", "shutdown"):  # plm power <vmid> start|shutdown
+        px = ProxmoxClient(config.load().proxmox)
+        plan = vms.plan_power(px, node_name(px), int(a[1]), a[2])
+        _show(vms.propose_power(s, plan), plan)
     elif a[:1] == ["down"] and len(a) == 2:  # plm down <name>
         from . import provision
         print(json.dumps(provision.tear_down(provision.build_ctx(), a[1]), indent=2))
@@ -133,6 +137,8 @@ def main(argv=None):
                 print(json.dumps(firewall.execute_rule(*args, mgmt)))
             else:
                 firewall.execute_delete_rule(*args, mgmt); print("rule removed")
+        elif act in ("start_vm", "shutdown_vm"):
+            print(json.dumps(vms.execute_power(a[1], plan, s, w, px, runtime.audit())))
         elif act == "delete_vm":
             vms.execute_delete(a[1], plan, s, w, px, runtime.state(), runtime.audit()); print("deleted:", plan["vmid"])
         elif act == "clone_template":
