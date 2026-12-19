@@ -110,3 +110,18 @@ def test_refuses_if_environment_changed_after_approval(env):
 def test_writer_exposes_single_write_method():
     public = [m for m in dir(storage.ProxmoxWriter) if not m.startswith("_")]
     assert public == ["create_directory_storage"]
+
+
+def test_rejected_write_releases_approval_but_failed_task_does_not(env):
+    fake, px, writer, store, state, audit = env
+    plan = storage.build_plan(px, "node1", DEV, "bulk")
+    op = storage.propose(store, plan); store.approve(op["op_id"], "tester")
+    ok_transport = writer._http._transport
+    writer._http._transport = httpx.MockTransport(lambda r: httpx.Response(403, json={}))
+    with pytest.raises(httpx.HTTPStatusError):
+        storage.execute(op["op_id"], plan, store, writer, px, state, audit)
+    writer._http._transport = ok_transport                 # permission fixed
+    storage.execute(op["op_id"], plan, store, writer, px, state, audit)   # same approval works again
+    assert len(fake.posts) == 1
+    with pytest.raises(PermissionError, match="already executed"):
+        storage.execute(op["op_id"], plan, store, writer, px, state, audit)

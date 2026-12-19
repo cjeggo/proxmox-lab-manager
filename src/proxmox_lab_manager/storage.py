@@ -70,7 +70,12 @@ def execute(op_id: str, plan: dict, store: ApprovalStore, writer: ProxmoxWriter,
     if live != plan:
         raise PreflightError("environment changed since approval; re-plan")
     try:
-        upid = writer.create_directory_storage(node, plan["device"], name)
+        try:
+            upid = writer.create_directory_storage(node, plan["device"], name)
+        except httpx.HTTPStatusError as e:
+            if 400 <= e.response.status_code < 500:  # rejected outright: nothing changed, approval stays usable
+                store.release(op_id, f"rejected {e.response.status_code}")
+            raise
         px.wait_task(node, upid, timeout=600)
         st = next((s for s in px.storage(node) if s["storage"] == name), None)
         if not st or not st.get("active") or st.get("total", 0) < MIN_BYTES:

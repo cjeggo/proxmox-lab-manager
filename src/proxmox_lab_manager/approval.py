@@ -68,6 +68,13 @@ class ApprovalStore:
         self.audit.record(event="execute_authorized", op_id=op_id, plan_hash=op["plan_hash"])
         return op
 
+    def release(self, op_id: str, reason: str) -> None:
+        """Un-consume an approval after the target API REJECTED the request (4xx) - nothing was changed."""
+        op = json.loads(self._p(op_id).read_text())
+        op["executed"] = False
+        self._p(op_id).write_text(json.dumps(op))
+        self.audit.record(event="execution_released", op_id=op_id, reason=reason)
+
     def pending(self) -> list[dict]:
         ops = (json.loads(f.read_text()) for f in sorted(self.dir.glob("*.json")))
         return [o for o in ops if o["level"] == APPROVAL and not o["approved"]]
