@@ -25,7 +25,7 @@ def main(argv=None):
             sys.exit("not approved")
         s.approve(a[1], getpass.getuser())
         print("approved")
-    elif a[:1] == ["plan-storage"] and len(a) == 3:  # plm plan-storage <by-id-link> <storage-id>
+    elif a[:1] == ["plan-storage"] and len(a) == 3:  # plm plan-storage <disk-serial> <storage-id>
         cfg = config.load()
         plan = storage.build_plan(ProxmoxClient(cfg.proxmox), "node1", a[1], a[2])
         op = storage.propose(s, plan)
@@ -38,7 +38,7 @@ def main(argv=None):
                              ProxmoxClient(cfg.proxmox), runtime.state(), runtime.audit())
         print("storage active:", st["storage"], st["total"])
     else:
-        sys.exit("usage: plm pending | show <op> | approve <op> [--confirm <hash8>] | plan-storage <by-id> <name> | execute-storage <op>")
+        sys.exit("usage: plm pending | show <op> | approve <op> [--confirm <hash8>] | plan-storage <serial> <name> | execute-storage <op>")
 
 
 if __name__ == "__main__":

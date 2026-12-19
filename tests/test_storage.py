@@ -10,13 +10,13 @@ from proxmox_lab_manager.proxmox import ProxmoxClient
 from proxmox_lab_manager.state import StateStore
 
 EP = Endpoint("https://pve.example.lan:8006", {"token": "u@pve!t=s"})
-DEV = "/dev/disk/by-id/scsi-EXAMPLE"
+DEV = "EXAMPLE-SERIAL"
 
 
 class FakePVE:
     def __init__(self, **disk):
         self.disk = {"devpath": "/dev/sdx", "model": "EXAMPLE", "size": 6 * 10**12, "type": "hdd",
-                     "used": None, "gpt": 0, "by_id_link": DEV, **disk}
+                     "used": None, "gpt": 0, "serial": DEV, **disk}
         self.smart = {"health": "PASSED", "attributes": [{"name": "Reallocated_Sector_Ct", "raw": "0"}]}
         self.storages = [{"storage": "local"}]
         self.posts = []
@@ -53,7 +53,7 @@ def env(tmp_path):
     ({"used": "LVM"}, "in use"),
     ({"gpt": 1}, "partition table"),
     ({"size": 10**9}, "smaller"),
-    ({"by_id_link": "/dev/disk/by-id/other"}, "not found"),
+    ({"serial": "OTHER"}, "not found"),
 ])
 def test_preflight_refuses_bad_disks(disk, msg):
     px = ProxmoxClient(EP, httpx.MockTransport(FakePVE(**disk)))
@@ -69,7 +69,7 @@ def test_preflight_refuses_unhealthy_smart():
 
 def test_non_allowlisted_disk_is_prohibited(env):
     _, _, _, store, _, _ = env
-    op = store.propose("create_directory_storage", {"device_id": "/dev/disk/by-id/stranger"}, {"x": 1})
+    op = store.propose("create_directory_storage", {"serial": "STRANGER"}, {"x": 1})
     assert op["status"] == "denied"
 
 

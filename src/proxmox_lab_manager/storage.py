@@ -30,9 +30,9 @@ class ProxmoxWriter:
         return r.json()["data"]  # UPID
 
 
-def build_plan(px: ProxmoxClient, node: str, device_id: str, name: str) -> dict:
+def build_plan(px: ProxmoxClient, node: str, serial: str, name: str) -> dict:
     """Read-only. Raises PreflightError if the disk is not a clean, healthy, unused target."""
-    disk = next((d for d in px.disks(node) if d.get("by_id_link") == device_id), None)
+    disk = next((d for d in px.disks(node) if d.get("serial") == serial), None)
     if not disk:
         raise PreflightError("allowlisted disk not found on node")
     if disk.get("used"):
@@ -53,20 +53,20 @@ def build_plan(px: ProxmoxClient, node: str, device_id: str, name: str) -> dict:
         raise PreflightError(f"storage id '{name}' already exists")
     if px.get(f"/nodes/{node}/disks/directory"):
         raise PreflightError("directory mounts already exist on node; review manually")
-    return {"node": node, "device": disk["devpath"], "device_id": device_id, "model": disk["model"],
+    return {"node": node, "device": disk["devpath"], "serial": serial, "model": disk["model"],
             "size": disk["size"], "storage_id": name, "filesystem": "ext4", "add_storage": True,
             "effect": "DESTROYS ALL DATA on the device: GPT + ext4 + systemd mount + Proxmox directory storage"}
 
 
 def propose(store: ApprovalStore, plan: dict) -> dict:
-    return store.propose("create_directory_storage", {"device_id": plan["device_id"], "node": plan["node"]}, plan)
+    return store.propose("create_directory_storage", {"serial": plan["serial"], "node": plan["node"]}, plan)
 
 
 def execute(op_id: str, plan: dict, store: ApprovalStore, writer: ProxmoxWriter, px: ProxmoxClient,
             state: StateStore, audit: AuditLog) -> dict:
     store.authorize_execution(op_id, plan)  # raises unless this exact plan is approved, once only
     node, name = plan["node"], plan["storage_id"]
-    live = build_plan(px, node, plan["device_id"], name)  # re-run preflight at execution time
+    live = build_plan(px, node, plan["serial"], name)  # re-run preflight at execution time
     if live != plan:
         raise PreflightError("environment changed since approval; re-plan")
     try:
