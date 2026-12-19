@@ -4,7 +4,7 @@ set -eu
 : "${K3S_URL:?}" "${K3S_TOKEN:?}"
 # Rocky's cloud kernel lacks the netfilter extensions k3s's pod networking needs (xt_comment etc.): without them pods cannot
 # reach the API service and crash-loop. Install them for the RUNNING kernel and load them now and at every boot.
-dnf -y install "kernel-modules-extra-$(uname -r)" >/dev/null
+command -v dnf >/dev/null && dnf -y install "kernel-modules-extra-$(uname -r)" >/dev/null || true   # Ubuntu ships these modules already
 printf 'br_netfilter\nxt_comment\nxt_conntrack\nxt_MASQUERADE\nxt_mark\nnft_compat\n' > /etc/modules-load.d/k3s.conf
 systemctl restart systemd-modules-load
 systemctl disable --now firewalld 2>/dev/null || true

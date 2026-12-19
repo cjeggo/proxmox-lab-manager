@@ -11,7 +11,7 @@ import socket
 import time
 import urllib.request
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import firewall, guest, vms
@@ -50,6 +50,23 @@ class Ctx:
     dns_domain: str | None = None   # first allowed DNS domain; None = do not register names
     lock_path: Path | None = None   # one build at a time across sessions (VMID allocation is not race-free otherwise)
     vendor: str | None = None   # cloud-init vendor snippet, e.g. <storage>:snippets/plm-vendor.yaml
+    templates: dict = field(default_factory=dict)   # os -> vmid of the golden template that EXISTS for it
+    default_os: str = "ubuntu"
+    wanted_templates: dict = field(default_factory=dict)   # os -> configured template name (whether or not it exists yet)
+
+
+def pick_template(ctx: Ctx, os_name=None):
+    """Golden image first: use the existing template for the OS; never build one as a side effect.
+    An explicitly requested OS with no template is an error. The default OS with none falls back to what exists, loudly."""
+    want = (os_name or ctx.default_os).lower()
+    if want in ctx.templates:
+        return want, ctx.templates[want], None
+    have = sorted(ctx.templates)
+    if os_name or not have:
+        raise PreflightError(f"no '{want}' template exists (templates available: {have or 'none'}; configured: {ctx.wanted_templates}). "
+                             f"Nothing was built. Ask the user, or bake one deliberately (plm bake) - a session must not rebuild golden images itself.")
+    fb = have[0]
+    return fb, ctx.templates[fb], f"no '{want}' template exists yet, used '{fb}' instead"
 
 
 def _auto(op, what):
@@ -200,8 +217,9 @@ def reap(ctx: Ctx, now=time.time) -> list:
 
 
 def _stand_up(ctx: Ctx, *, name, recipe=None, network=None, vulnerable=None, publish=None, disk_gb=None, profile=None,
-              script=None, smoke=None, needs_internet=None, made=None, sleep=time.sleep) -> dict:
+              script=None, smoke=None, needs_internet=None, made=None, os=None, sleep=time.sleep) -> dict:
     made = {} if made is None else made
+    os_used, template_vmid, os_warning = pick_template(ctx, os)
     r = RECIPES.get(recipe, {}) if recipe else {}
     if recipe and not r:
         raise PreflightError(f"unknown recipe '{recipe}' (known: {sorted(RECIPES)})")
@@ -218,11 +236,13 @@ def _stand_up(ctx: Ctx, *, name, recipe=None, network=None, vulnerable=None, pub
     if network not in ctx.networks:
         raise PreflightError(f"unknown network '{network}' (known: {sorted(ctx.networks)})")
     net = ctx.networks[network]
-    out = {"name": name, "network": network, "profile": profile, "steps": []}
+    out = {"name": name, "network": network, "profile": profile, "os": os_used, "steps": []}
+    if os_warning:
+        out["warning"] = os_warning
 
     vmid = vms.next_vmid(ctx.px, ctx.vmid_range)
     ip = _alloc_ip(ctx, net) if net.get("cidr") else None
-    plan = vms.plan_clone(ctx.px, ctx.node, template_vmid=ctx.template_vmid, vmid=vmid, name=name, pool=ctx.pool,
+    plan = vms.plan_clone(ctx.px, ctx.node, template_vmid=template_vmid, vmid=vmid, name=name, pool=ctx.pool,
                           disk_gb=disk_gb or p_disk, bridge=net["bridge"], vulnerable=vulnerable, vendor=ctx.vendor,
                           cores=p_cores, memory_gb=p_mem, capacity=ctx.capacity,
                           ip=f"{ip}/{ipaddress.ip_network(net['cidr']).prefixlen}" if ip else None, gateway=net.get("gateway"),
@@ -324,13 +344,23 @@ def build_ctx(template_name: str | None = None) -> Ctx:
     px, oc = ProxmoxClient(cfg.proxmox), OPNsenseClient(cfg.opnsense)
     store = runtime.approvals()
     pol = store.policy
-    tpl = template_name or raw.get("vm_defaults", {}).get("template")
-    cands = [t for t in px.templates() if t.get("pool") == pol.pool and (not tpl or t.get("name") == tpl)]
-    if len(cands) != 1:
-        raise PreflightError(f"expected exactly one managed template (set vm_defaults.template); found {len(cands)}")
+    vd = raw.get("vm_defaults", {})
+    wanted = dict(vd.get("templates") or {})
+    if vd.get("template") and vd["template"] not in wanted.values():
+        wanted.setdefault("rocky", vd["template"])                  # older single-template configs
+    live = {t["name"]: t["vmid"] for t in px.templates() if t.get("pool") == pol.pool}
+    found = {os_: live[n] for os_, n in wanted.items() if n in live}
+    if template_name:                                               # explicit seed (used by bake)
+        if template_name not in live:
+            raise PreflightError(f"template '{template_name}' not found in pool '{pol.pool}'")
+        found = {"seed": live[template_name]}
+    if not found:
+        raise PreflightError(f"no golden templates exist yet (configured: {wanted or 'none'}); build one deliberately with plm bake")
+    cands = [{"vmid": next(iter(found.values()))}]
     return Ctx(node=node_name(px), px=px, pw=ProxmoxWriter(config.load_provisioning()), op=oc, ow=firewall.OPNsenseWriter(cfg.opnsense),
                store=store, state=runtime.state(), audit=runtime.audit(), backups=runtime.DATA / "backups",
-               networks=raw.get("networks", {}), pool=pol.pool, vmid_range=pol.managed_vmid_range, template_vmid=cands[0]["vmid"],
+               networks=raw.get("networks", {}), pool=pol.pool, vmid_range=pol.managed_vmid_range, template_vmid=cands[0]["vmid"], templates=found, wanted_templates=wanted,
+               default_os=str(vd.get("os", "ubuntu")).lower(),
                mgmt_check=lambda: bool(px.version()) and bool(oc.system_status()), publish_sources=list(pol.publish_sources), capacity=pol.capacity, dns_domain=(sorted(pol.dns_domains) or [None])[0], lock_path=runtime.DATA / "build.lock",
                vendor=raw.get("vm_defaults", {}).get("vendor_snippet"))
 
@@ -349,6 +379,9 @@ def overview(ctx: Ctx) -> dict:
             "headroom": {"unpromised_memory_gb": round((node.get("maxmem", 0) - promised) / 2**30, 1),
                          "vm_storage_free_percent": round(st.get("avail", 0) / st["total"] * 100) if st.get("total") else None,
                          "policy_keeps_free": ctx.capacity},
+            "default_os": ctx.default_os,
+            "templates": {os_: {"name": n, "exists": os_ in ctx.templates, **({"vmid": ctx.templates[os_]} if os_ in ctx.templates else {})}
+                          for os_, n in ctx.wanted_templates.items()},
             "profiles": {k: {"vcpus": v[0], "memory_gb": v[1], "disk_gb": v[2], "for": vms.PROFILE_INFO[k]} for k, v in vms.PROFILES.items()},
             "recipes": {k: {x: v.get(x) for x in ("network", "publish", "vulnerable")} for k, v in RECIPES.items()},
             "networks": {k: {"isolated": bool(v.get("isolated")), "cidr": v.get("cidr", "dhcp")} for k, v in ctx.networks.items()}}
@@ -403,7 +436,7 @@ def run_in_vm(ctx: Ctx, name, script, *, internet=False, timeout=600) -> dict:
 
 # ---------- environments: several VMs created and destroyed as one unit
 ENV_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?")
-SPEC_KEYS = {"profile", "recipe", "network", "publish", "disk_gb", "script", "smoke", "internet", "vulnerable"}
+SPEC_KEYS = {"os", "profile", "recipe", "network", "publish", "disk_gb", "script", "smoke", "internet", "vulnerable"}
 
 
 def _hosts_script(entries) -> str:
@@ -461,7 +494,7 @@ def _wan_ip(ctx) -> str:
     return next(r["addr4"].split("/")[0] for r in (ifs.get("rows", ifs) if isinstance(ifs, dict) else ifs) if r.get("identifier") == "wan")
 
 
-def k3s_cluster(ctx: Ctx, env, agents=1, network="infra", ttl_hours=None, publish_api=True, sleep=time.sleep) -> dict:
+def k3s_cluster(ctx: Ctx, env, agents=1, network="infra", ttl_hours=None, publish_api=True, os=None, sleep=time.sleep) -> dict:
     """One k3s server plus `agents` workers on a lab network. The API (6443) is published to the LAN so kubectl works from
     the user's machine. All or nothing, like any environment."""
     if not ENV_RE.fullmatch(env) or not 0 <= agents <= 5:
@@ -470,14 +503,14 @@ def k3s_cluster(ctx: Ctx, env, agents=1, network="infra", ttl_hours=None, publis
         raise PreflightError(f"environment '{env}' already exists")
     server, wan = f"{env}-server", _wan_ip(ctx)
     try:
-        s_out = stand_up(ctx, name=server, environment=env, ttl_hours=ttl_hours, profile="standard-linux", network=network,
+        s_out = stand_up(ctx, name=server, environment=env, ttl_hours=ttl_hours, profile="standard-linux", network=network, os=os,
                          internet=True, publish=6443 if publish_api else None, sleep=sleep,
                          script=f"export TLS_SAN={wan}\n" + (RECIPES_DIR / "k3s-server.sh").read_text(),
                          smoke="k3s kubectl get nodes | grep -q ' Ready'")
         token = run_in_vm(ctx, server, "cat /var/lib/rancher/k3s/server/node-token", timeout=60)["out"].strip()
         agent_script = (RECIPES_DIR / "k3s-agent.sh").read_text()
         for i in range(1, agents + 1):
-            stand_up(ctx, name=f"{env}-agent{i}", environment=env, ttl_hours=ttl_hours, profile="small-linux", network=network,
+            stand_up(ctx, name=f"{env}-agent{i}", environment=env, ttl_hours=ttl_hours, profile="small-linux", network=network, os=os,
                      internet=True, sleep=sleep, script=f"export K3S_URL=https://{s_out['ip']}:6443\nexport K3S_TOKEN={token}\n" + agent_script,
                      smoke="systemctl is-active k3s-agent")
         ready = ""

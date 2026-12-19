@@ -1,7 +1,8 @@
 #!/bin/sh
 # OWASP Juice Shop (deliberately vulnerable) via rootless-free podman + a systemd quadlet. Needs outbound 80/443 once.
 set -eu
-dnf -y install podman curl
+if command -v dnf >/dev/null; then dnf -y install podman curl
+else apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq podman curl; fi
 mkdir -p /etc/containers/systemd
 cat > /etc/containers/systemd/juice-shop.container <<'UNIT'
 [Unit]

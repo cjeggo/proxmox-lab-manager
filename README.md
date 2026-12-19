@@ -53,6 +53,10 @@ uv run plm rollback <name> [snapshot]           # restore a managed VM to its cl
 uv run plm down <name>                          # delete a managed VM, its disks and its published port
 ```
 
+### Operating system and templates
+Ubuntu is the default; pass `os=` only when asked for something else. `lab_status` lists which golden templates exist per OS.
+Builds always clone an existing template and never rebuild one: a missing template is reported, not worked around.
+
 ### Building an environment for yourself
 A session can create what it needs and throw it away, without approval: `create_environment` (several VMs, all or nothing,
 wired together by name, optional `ttl_hours` for automatic cleanup), `create_k3s_cluster` + `k3s_kubeconfig` (Kubernetes),

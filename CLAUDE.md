@@ -12,6 +12,11 @@ real IPs, hostnames, serials, tokens, certificates, state, audit logs or discove
   environment report, phase notes, storage layout). Real environment details live there, not here.
 - `docs/capability-map.md` lists which API endpoints are verified.
 
+## Defaults for any session
+- **Ubuntu is the default OS for every VM**; use another only when the user names it (`os=`).
+- **Golden images first.** Builds clone an existing template (see `lab_status` -> `templates`); a session never builds or
+  rebuilds a template itself. If the OS asked for has no template, stop and tell the user. `plm bake` is a deliberate act.
+
 ## Non-negotiable rules
 1. No SSH to the hypervisor or firewall, no browser automation, no root credentials. (The one exception: `plm bake` SSHes to a
    throwaway build VM it just created, to bake the base template. Everything else inside guests goes through the guest agent.) Never disable TLS verification (pin the cert via `ca_file`).

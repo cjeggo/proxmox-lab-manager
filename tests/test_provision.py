@@ -21,7 +21,7 @@ def ctx(tmp_path, monkeypatch):
     c = provision.Ctx(node="n", px=object(), pw=object(), op=type("O", (), {"alias_rows": lambda s: [], "interfaces": lambda s: [{"identifier": "wan", "addr4": "192.0.2.1/24"}]})(),
                       ow=object(), store=ApprovalStore(tmp_path / "ops", pol, AuditLog(tmp_path / "a.jsonl")),
                       state=StateStore(tmp_path / "s.json"), audit=AuditLog(tmp_path / "a.jsonl"), backups=tmp_path, networks={"targets": NET},
-                      pool="plm", vmid_range=(1200, 1999), template_vmid=1200, mgmt_check=lambda: True, publish_sources=["192.0.2.0/24"],
+                      pool="plm", vmid_range=(1200, 1999), template_vmid=1200, templates={"rocky": 1200, "ubuntu": 1300}, wanted_templates={"rocky": "r", "ubuntu": "u"}, default_os="ubuntu", mgmt_check=lambda: True, publish_sources=["192.0.2.0/24"],
                       settle=lambda: None)
     c.log = log
     monkeypatch.setattr(vms, "next_vmid", lambda px, r: 1300)
@@ -287,3 +287,20 @@ def test_internet_window_opens_only_where_the_segment_has_no_internet(ctx, monke
         provision.stand_up(ctx, name=f"v-{net}", network=net, script="echo hi", internet=True, sleep=lambda s: None)
         assert [e[0] for e in ctx.log].count("open") == expect, net
         assert [e[0] for e in ctx.log].count("close") == expect, net                    # and always closed again
+
+
+def test_golden_template_is_chosen_by_os_and_never_built_as_a_side_effect(ctx, monkeypatch):
+    assert provision.pick_template(ctx) == ("ubuntu", 1300, None)                     # default OS
+    assert provision.pick_template(ctx, "rocky") == ("rocky", 1200, None)
+    ctx.templates.pop("ubuntu")                                                         # default OS has no template yet
+    os_, vmid, warn = provision.pick_template(ctx)
+    assert (os_, vmid) == ("rocky", 1200) and "no 'ubuntu' template" in warn            # falls back, loudly
+    with pytest.raises(PreflightError, match="Nothing was built"):
+        provision.pick_template(ctx, "ubuntu")                                          # explicit request: refuse, never rebuild
+    ctx.templates.clear()
+    with pytest.raises(PreflightError, match="Nothing was built"):
+        provision.pick_template(ctx)
+    ctx.templates.update({"rocky": 1200})
+    _ok(monkeypatch)
+    out = provision.stand_up(ctx, name="t1", network="targets", sleep=lambda s: None)
+    assert out["os"] == "rocky" and "warning" in out

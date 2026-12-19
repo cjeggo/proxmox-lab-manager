@@ -36,6 +36,10 @@ proxmox_provisioning:               # a separate identity with write rights on t
   token_id_env: PLM_PROVISION_USER
   token_secret_env: PLM_PROVISION_KEY
 vm_defaults:
+  os: ubuntu                          # the default OS for every build; a session passes os=<name> only when told to
+  templates:                          # golden images per OS (the manager clones these and never rebuilds them itself)
+  # ubuntu: ubuntu-base-tpl
+  # rocky: rocky-base-tpl
   ciuser: rocky
   ssh_public_key_file: ~/.ssh/lab.pub
   disk_storage: local-lvm

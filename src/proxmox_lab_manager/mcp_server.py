@@ -19,6 +19,11 @@ yourself an environment, use it, and throw it away.
 START with `lab_status`: what is already built (managed_vms, with environment and expiry), the profiles/recipes/networks you
 can use, and the remaining capacity. Do not guess VMIDs or IPs.
 
+OPERATING SYSTEM: the default is UBUNTU for everything; pass os="rocky" (etc.) only when the user names one. Golden images first:
+`lab_status` shows `templates` (which OS templates exist). Builds clone an existing template and NEVER build or rebuild one;
+if the template for the OS you asked for is missing the call fails with "Nothing was built": tell the user, do not work
+around it. If the default OS has no template yet, the build falls back to one that exists and says so in `warning`: report that.
+
 BUILD (each call takes minutes and serialises with other sessions; a failed build removes itself):
 - `create_environment(env, vms, ttl_hours)`: several VMs as one unit, all or nothing. Each VM: {name, profile?, recipe?, network?,
   publish?, script?, smoke?, internet?}. They reach each other by short name. ALWAYS set ttl_hours for scratch work so it cleans
@@ -225,7 +230,7 @@ def lab_status() -> dict:
 @mcp.tool()
 def stand_up_vm(name: str, profile: str = "", recipe: str = "", network: str = "", publish: int = 0, disk_gb: int = 0,
                 script: str = "", smoke: str = "", internet: bool = False, ttl_hours: int = 0, environment: str = "",
-                keep_on_failure: bool = False) -> dict:
+                keep_on_failure: bool = False, os: str = "") -> dict:
     """Build one managed VM end to end and smoke-test it: clone onto the network, run the recipe or your own `script` inside
     it (as root, via the guest agent), prove it works (`smoke` = a shell command that must exit 0), optionally publish one
     port to the LAN, snapshot 'clean-build'. `internet=True` opens a temporary, narrow internet window for the script only.
@@ -234,12 +239,12 @@ def stand_up_vm(name: str, profile: str = "", recipe: str = "", network: str = "
     return provision.stand_up(provision.build_ctx(), name=name, profile=profile or None, recipe=recipe or None, network=network or None,
                               publish=publish or None, disk_gb=disk_gb or None, script=script or None, smoke=smoke or None,
                               internet=internet or None, ttl_hours=ttl_hours or None, environment=environment or None,
-                              keep_on_failure=keep_on_failure)
+                              keep_on_failure=keep_on_failure, os=os or None)
 
 
 @mcp.tool()
 def create_environment(env: str, vms: list[dict], ttl_hours: int = 0) -> dict:
-    """Build a group of VMs as one environment for yourself, all or nothing. `vms` items: {name, profile?, recipe?, network?,
+    """Build a group of VMs as one environment for yourself, all or nothing. `vms` items: {name, os?, profile?, recipe?, network?,
     publish?, disk_gb?, script?, smoke?, internet?}. VMs get names '<env>-<name>' and reach each other by short name.
     Set ttl_hours so it cleans itself up. Remove it with destroy_environment."""
     from . import provision
@@ -254,11 +259,11 @@ def destroy_environment(env: str) -> dict:
 
 
 @mcp.tool()
-def create_k3s_cluster(env: str, agents: int = 1, network: str = "infra", ttl_hours: int = 0) -> dict:
+def create_k3s_cluster(env: str, agents: int = 1, network: str = "infra", ttl_hours: int = 0, os: str = "") -> dict:
     """Build a k3s Kubernetes cluster (1 server + `agents` workers, max 5) as an environment. The API is published to the
     LAN on 6443; call k3s_kubeconfig afterwards to use kubectl from the LAN machine. Takes several minutes."""
     from . import provision
-    return provision.k3s_cluster(provision.build_ctx(), env, agents=agents, network=network, ttl_hours=ttl_hours or None)
+    return provision.k3s_cluster(provision.build_ctx(), env, agents=agents, network=network, ttl_hours=ttl_hours or None, os=os or None)
 
 
 @mcp.tool()
