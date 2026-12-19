@@ -23,3 +23,6 @@ __pycache__/
 dist/
 *.egg-info/
 .claude/settings.local.json
+
+# local Claude Code settings and permissions
+.claude/

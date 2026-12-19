@@ -1,8 +1,0 @@
-{
-  "permissions": {
-    "ask": [
-      "Bash(*plm approve*)",
-      "Bash(*git push*)"
-    ]
-  }
-}
