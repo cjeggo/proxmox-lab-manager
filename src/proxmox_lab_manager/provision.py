@@ -41,6 +41,7 @@ class Ctx:
     mgmt_check: object
     publish_sources: list
     settle: object = lambda: time.sleep(3)
+    vendor: str | None = None   # cloud-init vendor snippet, e.g. <storage>:snippets/plm-vendor.yaml
 
 
 def _auto(op, what):
@@ -80,14 +81,15 @@ def _drop_rule(ctx, desc):
     firewall.execute_delete_rule(oid, plan, ctx.store, ctx.ow, ctx.op, ctx.state, ctx.audit, ctx.backups, ctx.mgmt_check, settle=ctx.settle)
 
 
-def egress_window(ctx, name, ip, net):
-    """Open web + DNS for ONE VM to the internet (never to private ranges). Returns the rule names to remove."""
+def egress_window(ctx, name, ip, net, opened):
+    """Open web + DNS for ONE VM to the internet (never to private ranges). Each rule is appended to `opened` as soon as
+    it exists, so the caller can always close whatever got opened, even if a later step fails."""
     _ensure_alias(ctx, "plm_private_nets", "network", "\n".join(PRIVATE_NETS))
     _ensure_alias(ctx, "plm_web_ports", "port", "80\n443")
     base = dict(interface=net["interface"], action="pass", source=ip, enabled=True)
-    return [_rule(ctx, **base, protocol="TCP/UDP", destination=net["gateway"], destination_port="53", description=f"egress {name} dns"),
-            _rule(ctx, **base, protocol="TCP", destination="plm_private_nets", destination_not=True, window=True,
-                  destination_port="plm_web_ports", description=f"egress {name} web")]
+    opened.append(_rule(ctx, **base, protocol="TCP/UDP", destination=net["gateway"], destination_port="53", description=f"egress {name} dns"))
+    opened.append(_rule(ctx, **base, protocol="TCP", destination="plm_private_nets", destination_not=True, window=True,
+                        destination_port="plm_web_ports", description=f"egress {name} web"))
 
 
 def wait_smoke(ctx, vmid, script, tries=20, sleep=time.sleep):
@@ -131,7 +133,7 @@ def stand_up(ctx: Ctx, *, name, recipe=None, network=None, vulnerable=None, publ
     vmid = vms.next_vmid(ctx.px, ctx.vmid_range)
     ip = _alloc_ip(ctx, net) if net.get("cidr") else None
     plan = vms.plan_clone(ctx.px, ctx.node, template_vmid=ctx.template_vmid, vmid=vmid, name=name, pool=ctx.pool,
-                          disk_gb=disk_gb or 32, bridge=net["bridge"], vulnerable=vulnerable,
+                          disk_gb=disk_gb or 32, bridge=net["bridge"], vulnerable=vulnerable, vendor=ctx.vendor,
                           ip=f"{ip}/{ipaddress.ip_network(net['cidr']).prefixlen}" if ip else None, gateway=net.get("gateway"))
     oid = _auto(vms.propose_clone(ctx.store, plan), f"VM '{name}'")
     res = vms.execute_clone(oid, plan, ctx.store, ctx.pw, ctx.px, ctx.state, ctx.audit, sleep=sleep)
@@ -142,7 +144,7 @@ def stand_up(ctx: Ctx, *, name, recipe=None, network=None, vulnerable=None, publ
     try:
         if script:
             if needs_internet and net.get("isolated"):
-                window = egress_window(ctx, name, out["ip"], net); out["steps"].append("egress window opened")
+                egress_window(ctx, name, out["ip"], net, window); out["steps"].append("egress window opened")
             res = guest.run(ctx.pw, ctx.node, vmid, script, timeout=1800)
             if res["exitcode"] != 0:
                 raise RuntimeError(f"recipe failed (exit {res['exitcode']}): {(res['err'] or res['out'])[-600:]}")
@@ -216,4 +218,5 @@ def build_ctx() -> Ctx:
     return Ctx(node=node_name(px), px=px, pw=ProxmoxWriter(config.load_provisioning()), op=oc, ow=firewall.OPNsenseWriter(cfg.opnsense),
                store=store, state=runtime.state(), audit=runtime.audit(), backups=runtime.DATA / "backups",
                networks=raw.get("networks", {}), pool=pol.pool, vmid_range=pol.managed_vmid_range, template_vmid=cands[0]["vmid"],
-               mgmt_check=lambda: bool(px.version()) and bool(oc.system_status()), publish_sources=list(pol.publish_sources))
+               mgmt_check=lambda: bool(px.version()) and bool(oc.system_status()), publish_sources=list(pol.publish_sources),
+               vendor=raw.get("vm_defaults", {}).get("vendor_snippet"))

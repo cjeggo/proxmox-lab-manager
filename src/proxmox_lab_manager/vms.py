@@ -70,7 +70,7 @@ def plan_template(px, node, *, vmid, name, image_volid, disk_storage, bridge, ci
 
 
 def plan_clone(px, node, *, template_vmid, vmid, name, pool, disk_gb, start=True, bridge=None, ip=None, gateway=None,
-               nameserver=None, vulnerable=False) -> dict:
+               nameserver=None, vulnerable=False, vendor=None) -> dict:
     rows = {r["vmid"]: r for r in _vm_rows(px)}
     t = rows.get(template_vmid)
     if not t or not t.get("template"):
@@ -91,7 +91,7 @@ def plan_clone(px, node, *, template_vmid, vmid, name, pool, disk_gb, start=True
     return {"node": node, "template_vmid": template_vmid, "vmid": vmid, "name": name, "pool": pool,
             "storage": storage, "bridge": bridge, "cores": cores, "memory_mb": mem, "disk_gb": disk_gb, "start": start,
             "template_bridge": template_bridge, "ip": ip, "gateway": gateway, "nameserver": nameserver,
-            "vulnerable": vulnerable}
+            "vulnerable": vulnerable, "vendor": vendor}
 
 
 def plan_delete(px, node, vmid) -> dict:
@@ -205,7 +205,7 @@ def execute_template(op_id, plan, store, writer, px, state: StateStore, audit):
 def execute_clone(op_id, plan, store, writer, px, state, audit, ip_timeout=300, sleep=time.sleep):
     rebuild = lambda: plan_clone(px, plan["node"], template_vmid=plan["template_vmid"], vmid=plan["vmid"], name=plan["name"],
                                  pool=plan["pool"], disk_gb=plan["disk_gb"], start=plan["start"], bridge=plan["bridge"],
-                                 ip=plan["ip"], gateway=plan["gateway"], nameserver=plan["nameserver"], vulnerable=plan["vulnerable"])
+                                 ip=plan["ip"], gateway=plan["gateway"], nameserver=plan["nameserver"], vulnerable=plan["vulnerable"], vendor=plan["vendor"])
     _guard(op_id, plan, store, rebuild)
     n, vmid = plan["node"], plan["vmid"]
     try:
@@ -223,6 +223,8 @@ def execute_clone(op_id, plan, store, writer, px, state, audit, ip_timeout=300, 
         if plan["ip"]:
             net["ipconfig0"] = f"ip={plan['ip']},gw={plan['gateway']}"
             net["nameserver"] = plan["nameserver"] or plan["gateway"]
+        if plan["vendor"]:
+            net["cicustom"] = f"vendor={plan['vendor']}"
         if net:
             _wait(px, n, writer.configure_vm(n, vmid, net))
         ips = None

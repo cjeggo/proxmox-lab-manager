@@ -1,5 +1,6 @@
 """Phase 3: bring the bulk HDD into Proxmox as directory storage, via the API only.
 Flow: build_plan (read-only preflight) -> approval -> execute (exact plan, once) -> verify -> record."""
+import re
 import httpx
 
 from .approval import ApprovalStore
@@ -69,11 +70,13 @@ class ProxmoxWriter:
                                             params={"purge": 1, "destroy-unreferenced-disks": 1}))
 
     # --- Phase 4+: VM config, snapshots, guest agent. Config keys are whitelisted; nothing else can be set.
-    CONFIG_KEYS = {"net0", "ipconfig0", "nameserver", "searchdomain", "cores", "memory", "agent"}
+    CONFIG_KEYS = {"net0", "ipconfig0", "nameserver", "searchdomain", "cores", "memory", "agent", "cicustom"}
 
     def configure_vm(self, node: str, vmid: int, params: dict):
         if bad := set(params) - self.CONFIG_KEYS:
             raise PreflightError(f"VM config keys not allowed: {sorted(bad)}")
+        if "cicustom" in params and not re.fullmatch(r"vendor=[\w-]+:snippets/[\w.-]+", params["cicustom"]):
+            raise PreflightError("cicustom may only point vendor data at a snippet (user data stays under the manager's control)")
         return self._task(self._http.put(f"/nodes/{node}/qemu/{vmid}/config", data=params))
 
     def snapshot_vm(self, node: str, vmid: int, name: str):

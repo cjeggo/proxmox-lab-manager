@@ -24,7 +24,7 @@ def ctx(tmp_path, monkeypatch):
     c.log = log
     monkeypatch.setattr(vms, "next_vmid", lambda px, r: 1300)
     monkeypatch.setattr(vms, "plan_clone", lambda px, n, **k: {"node": n, "vmid": k["vmid"], "name": k["name"], "pool": "plm", "storage": "fast",
-        "bridge": k["bridge"], "cores": 2, "memory_mb": 4096, "disk_gb": k["disk_gb"], "vulnerable": k["vulnerable"], "ip": k["ip"], "gateway": k["gateway"]})
+        "bridge": k["bridge"], "cores": 2, "memory_mb": 4096, "disk_gb": k["disk_gb"], "vulnerable": k["vulnerable"], "ip": k["ip"], "gateway": k["gateway"], "vendor": k.get("vendor")})
 
     def clone(oid, plan, store, *a, **k):
         store.authorize_execution(oid, plan); log.append(("clone", plan["ip"], plan["vulnerable"]))
@@ -99,3 +99,16 @@ def test_power_plan_refuses_noops_and_executes_with_verification():
     store = type("S", (), {"authorize_execution": lambda s, o, p: None})()
     audit = type("A", (), {"record": lambda s, **k: None})()
     assert vms.execute_power("op", plan, store, W(), px, audit, sleep=lambda s: None)["status"] == "running"
+
+
+def test_partially_opened_window_is_still_closed(ctx, monkeypatch):
+    calls = []
+    def flaky(c, **kw):
+        if "web" in kw["description"]:
+            raise PreflightError("denied")
+        calls.append(("open", kw["description"])); return kw["description"]
+    monkeypatch.setattr(provision, "_rule", flaky)
+    monkeypatch.setattr(provision, "_drop_rule", lambda c, d: calls.append(("close", d)))
+    with pytest.raises(PreflightError):
+        provision.stand_up(ctx, name="juice", recipe="juice-shop", sleep=lambda s: None)
+    assert calls == [("open", "egress juice dns"), ("close", "egress juice dns")]

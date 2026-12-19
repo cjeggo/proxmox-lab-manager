@@ -75,7 +75,7 @@ def plan_rule(op: OPNsenseClient, *, interface, action, protocol, source, destin
               description, enabled=True, destination_not=False, window=False) -> dict:
     ifaces = op.interfaces()
     rows = ifaces.get("rows", ifaces) if isinstance(ifaces, dict) else ifaces
-    firewall_ips = sorted({r["addr4"].split("/")[0] for r in rows if r.get("addr4")})
+    firewall_ips = sorted({r["addr4"].split("/")[0] for r in rows if r.get("addr4") and not r["addr4"].startswith("127.")})  # loopback is not reachable from a segment
     if interface not in {r.get("identifier") for r in rows}:
         raise PreflightError(f"interface '{interface}' not found")
     if any(r.get("description", "").startswith(TAG + description) for r in op.search("/firewall/filter/searchRule")["rows"]):

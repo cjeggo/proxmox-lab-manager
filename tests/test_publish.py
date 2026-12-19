@@ -138,3 +138,11 @@ def test_guest_run_waits_for_exit_and_times_out():
     t = iter(range(0, 10_000, 400))
     with pytest.raises(TimeoutError):
         guest.run(W([{"exited": 0}] * 50), "n", 1, "sleep 99", timeout=1000, sleep=lambda s: None, clock=lambda: next(t))
+
+
+def test_cicustom_only_allows_a_vendor_snippet():
+    w = ProxmoxWriter(Endpoint("https://pve.example.lan:8006", {"token": "t"}), httpx.MockTransport(lambda r: httpx.Response(200, json={"data": None})))
+    w.configure_vm("n", 1300, {"cicustom": "vendor=bulk:snippets/plm-vendor.yaml"})
+    for bad in ("user=bulk:snippets/x.yaml", "vendor=bulk:iso/x", "vendor=bulk:snippets/../../etc/passwd", "vendor=a:snippets/x,user=b:snippets/y"):
+        with pytest.raises(PreflightError):
+            w.configure_vm("n", 1300, {"cicustom": bad})

@@ -1,0 +1,7 @@
+#cloud-config
+# Vendor data for every manager-built VM: Red Hat's qemu-guest-agent blocks guest-exec by default, which the
+# manager needs (it runs recipes through the guest agent, not SSH). Unblock it on first boot.
+runcmd:
+  - |
+    sed -i -E 's/^(BLOCK_RPCS|FILTER_RPC_ARGS|BLACKLIST_RPC)=/#\1=/' /etc/sysconfig/qemu-ga || true
+    systemctl restart qemu-guest-agent
