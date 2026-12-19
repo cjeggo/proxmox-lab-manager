@@ -115,6 +115,14 @@ def build_content_plan(px: ProxmoxClient, node: str, storage: str, content: list
             left = px.get(f"/nodes/{node}/storage/{storage}/content", content=ctype)
             if left:
                 raise PreflightError(f"{len(left)} '{ctype}' item(s) still on '{storage}'; move them first")
+    if "iso" in set(before) - set(new):  # also refuse if a VM config still points at an ISO on this storage
+        refs = []
+        for vm in px.vms(node):
+            cfg = px.vm_config(node, vm["vmid"])
+            if any(isinstance(v, str) and v.startswith(f"{storage}:iso/") for v in cfg.values()):
+                refs.append(vm["vmid"])
+        if refs:
+            raise PreflightError(f"VM(s) {sorted(refs)} still reference ISOs on '{storage}'; repoint or eject them first")
     return {"node": node, "storage": storage, "before": before, "content": new}
 
 
