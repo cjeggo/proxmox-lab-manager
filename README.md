@@ -9,16 +9,18 @@ It is model-independent: the policy, approval and state logic live in plain Pyth
 - **API only.** No SSH, no browser automation, no root credentials. TLS verification is never disabled.
 - **Proxmox and OPNsense stay authoritative.** The manager keeps a small JSON state file (ownership, intent) and detects drift against live systems.
 - **Fail closed.** Every action is classified `auto`, `approval` or `prohibited`; unknown actions are prohibited. Protected VMs, bridges and disks are configurable.
-- **Plan, approve, execute.** Sensitive operations produce a plan with an immutable hash. Only the exact approved plan runs, once. The MCP server exposes `propose_operation` but has no tool that approves or executes anything.
+- **Plan, then execute that exact plan, once.** Every write produces a plan with an immutable hash and an audit record. Policy sets the tier: *auto* (recoverable, inside the guardrails), *approval* (can lose data or lock you out), or *prohibited*. Approval is only ever recorded by a human via the CLI; no MCP tool approves anything.
 - **Public code, private runtime.** Config, secrets, state, audit logs and discovery reports live outside the repository.
 
 ## Status
 | Area | State |
 |---|---|
-| Read-only Proxmox and OPNsense clients, discovery, MCP tools | working |
-| State store, audit log, policy engine, approval engine | working |
-| Guarded disk and directory-storage provisioning (Proxmox) | working |
-| VM provisioning, OPNsense write operations | planned |
+| Read-only Proxmox and OPNsense clients, discovery, MCP read tools | working |
+| State store, audit log, policy and approval engines | working |
+| Disk and directory-storage provisioning, storage content types | working |
+| VM images, cloud-init templates, clones, delete (managed pool only) | working |
+| OPNsense aliases and firewall rules (backup, apply, verify, self-undo) | working |
+| Snapshots, DHCP/NAT, MCP provisioning tools, smoke tests | in progress |
 
 ## Requirements
 Python 3.13+, [uv](https://docs.astral.sh/uv/), a Proxmox VE API token, and OPNsense API credentials.
