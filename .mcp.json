@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "proxmox-lab-manager": {
+      "command": "uv",
+      "args": ["run", "proxmox-lab-manager"]
+    }
+  }
+}

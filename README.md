@@ -41,6 +41,12 @@ uv run plm pending             # operations awaiting human approval
 uv run plm approve <op-id>     # human approval of an exact plan (type the hash prefix to confirm)
 ```
 
+## Using it from Claude Code
+A project-scoped `.mcp.json` registers the server for sessions started in this directory. To use it from anywhere,
+register it once at user scope with an absolute path: `claude mcp add --scope user proxmox-lab-manager -- uv run --directory /path/to/proxmox-lab-manager proxmox-lab-manager`.
+The server reads credentials from environment variables, so start Claude Code from a shell that has them exported.
+See `CLAUDE.md` for the rules a session must follow.
+
 ## MCP tools
 Read-only discovery for both systems (nodes, VMs, containers, storage, disks, networks, templates, snapshots,
 tasks, interfaces, firewall rules and aliases, gateways, DHCP, routing, state drift) plus `propose_operation`.
