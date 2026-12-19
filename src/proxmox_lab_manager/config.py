@@ -1,5 +1,6 @@
 """Load private runtime config. Secrets come from env vars named in the config, never from the file."""
 import os
+import re
 import ssl
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,8 +24,22 @@ class Config:
     reports_dir: Path
 
 
+def _from_shell_rc(name: str) -> str | None:
+    """Fallback for sessions launched outside a shell that exported the credentials (IDE, desktop app): read ONLY the
+    named plain `export NAME=value` line from the user's shell rc. Nothing is copied or stored anywhere else."""
+    for rc in (os.environ.get("PLM_ENV_FILE"), "~/.zshrc", "~/.zprofile", "~/.bashrc"):
+        try:
+            text = Path(rc).expanduser().read_text() if rc else ""
+        except OSError:
+            continue
+        m = re.search(rf"^\s*export\s+{re.escape(name)}=(?:\"([^\"]*)\"|'([^']*)'|(\S+))\s*$", text, re.M)
+        if m:
+            return next(g for g in m.groups() if g is not None)
+    return None
+
+
 def _env(name: str) -> str:
-    val = os.environ.get(name)
+    val = os.environ.get(name) or _from_shell_rc(name)
     if not val:
         raise RuntimeError(f"environment variable {name} is not set")
     return val

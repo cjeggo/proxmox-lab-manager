@@ -67,3 +67,18 @@ def test_wait_task_polling_and_failure():
     hung = ProxmoxClient(PX, httpx.MockTransport(lambda r: httpx.Response(200, json={"data": {"status": "running"}})))
     with pytest.raises(TimeoutError):
         hung.wait_task("n1", "UPID:x", timeout=0, sleep=lambda s: None)
+
+
+def test_credentials_fall_back_to_the_named_export_in_the_shell_rc(tmp_path, monkeypatch):
+    from proxmox_lab_manager import config
+    rc = tmp_path / "rc"
+    rc.write_text("export OTHER=nope\nexport PLM_T_A=plain\nexport PLM_T_B=\"quoted value\"\n# export PLM_T_C=commented\n")
+    monkeypatch.setenv("PLM_ENV_FILE", str(rc))
+    for n in ("PLM_T_A", "PLM_T_B", "PLM_T_C", "PLM_T_D"):
+        monkeypatch.delenv(n, raising=False)
+    assert config._env("PLM_T_A") == "plain" and config._env("PLM_T_B") == "quoted value"
+    monkeypatch.setenv("PLM_T_A", "from-env")
+    assert config._env("PLM_T_A") == "from-env"                      # real environment wins
+    for missing in ("PLM_T_C", "PLM_T_D"):
+        with pytest.raises(RuntimeError, match="not set"):
+            config._env(missing)
