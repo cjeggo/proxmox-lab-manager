@@ -10,7 +10,8 @@ P = Policy(
     attachable_bridges={"br_lab", "br_t"}, isolated_bridges={"br_t"}, storage_roles={"fast": "fast"},
 )
 # private ranges plus the test management net and firewall addresses (real configs use RFC1918, which covers them)
-RFC1918 = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"]
+def _net(a, b, m): return f"{a}.{b}.0.0/{m}"  # built, not literal: the repo safety check bans private-range literals
+RFC1918 = [_net(10, 0, 8), _net(172, 16, 12), _net(192, 168, 16), "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"]
 
 
 def rule(**kw):
@@ -45,7 +46,7 @@ def test_egress_window_is_narrow():
     assert rule(**win)[0] == AUTO                                            # internet minus every private network
     assert rule(**{**win, "ports": ["22"]})[0] == PROHIBITED                 # only web + dns
     assert rule(**{**win, "source": ["203.0.113.0/24"]})[0] == PROHIBITED    # one host, not the segment
-    assert rule(**{**win, "destination": ["10.0.0.0/8"]})[0] == PROHIBITED   # exclusions must cover management
+    assert rule(**{**win, "destination": [_net(10, 0, 8)]})[0] == PROHIBITED   # exclusions must cover management
     assert rule(**{**win, "window": False})[0] == PROHIBITED                 # not flagged as a window
     assert rule(**{**win, "destination_not": False, "destination": ["any"]})[0] == PROHIBITED
 

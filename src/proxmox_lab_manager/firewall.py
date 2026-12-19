@@ -46,6 +46,9 @@ class OPNsenseWriter:
     def add_rule(self, rule: dict): return self._post("/firewall/filter/addRule", {"rule": rule})["uuid"]
     def del_rule(self, uuid: str): self._post(f"/firewall/filter/delRule/{uuid}")
     def apply(self): self._post("/firewall/filter/apply")
+    def del_alias(self, uuid: str): self._post(f"/firewall/alias/delItem/{uuid}")
+    def add_nat_rule(self, rule: dict): return self._post("/firewall/d_nat/addRule", {"rule": rule})["uuid"]
+    def del_nat_rule(self, uuid: str): self._post(f"/firewall/d_nat/delRule/{uuid}")
 
 
 # ---------- plans (read-only)
@@ -79,9 +82,36 @@ def plan_rule(op: OPNsenseClient, *, interface, action, protocol, source, destin
         raise PreflightError("a rule with this description already exists")
     return {"interface": interface, "action": action, "protocol": protocol, "source": source, "destination": destination,
             "destination_port": destination_port, "description": TAG + description, "enabled": enabled,
-            "destination_not": destination_not, "window": window, "ports": _tokens(destination_port) if destination_port else [],
+            "destination_not": destination_not, "window": window, "ports": resolve(op, destination_port) if destination_port else [],
             "source_resolved": resolve(op, source), "destination_resolved": resolve(op, destination),
             "firewall_ips": firewall_ips}
+
+
+def plan_delete_alias(op: OPNsenseClient, state: StateStore, name: str) -> dict:
+    res = state.load()["resources"].get(f"alias:{name}")
+    if not res:
+        raise PreflightError(f"no manager-owned alias named '{name}'")
+    users = [r["description"] for r in op.search("/firewall/filter/searchRule")["rows"]
+             if name in (r.get("source_net", ""), r.get("destination_net", ""), r.get("destination_port", ""))]
+    if users:
+        raise PreflightError(f"alias '{name}' is still used by rules: {users}")
+    return {"name": name, "uuid": res["uuid"]}
+
+
+def plan_publish(op: OPNsenseClient, *, name, vmid, pool, target_ip, port, sources) -> dict:
+    rows = op.search("/firewall/d_nat/searchRule")["rows"]
+    if any(str(r.get("destination_port")) == str(port) and r.get("interface") in ("wan", "WAN") for r in rows):
+        raise PreflightError(f"port {port} is already forwarded on WAN")
+    if any((r.get("descr") or "") == TAG + name for r in rows):
+        raise PreflightError(f"a published service named '{name}' already exists")
+    return {"name": name, "vmid": vmid, "pool": pool, "target_ip": target_ip, "port": str(port), "sources": sources}
+
+
+def plan_unpublish(op: OPNsenseClient, state: StateStore, name: str) -> dict:
+    res = state.load()["resources"].get(f"publish:{name}")
+    if not res:
+        raise PreflightError(f"no manager-owned publication named '{name}'")
+    return {"name": name, "uuid": res["uuid"]}
 
 
 def plan_delete_rule(op: OPNsenseClient, state: StateStore, name: str) -> dict:
@@ -102,13 +132,16 @@ def propose_alias(store: ApprovalStore, plan): return store.propose("create_fire
 def propose_rule(store: ApprovalStore, plan): return store.propose("create_firewall_rule", _rule_target(plan), plan)
 def propose_delete_rule(store: ApprovalStore, plan): return store.propose("delete_firewall_rule", {"owned": True, "interface": plan["interface"]}, plan)
 def propose_delete_alias(store: ApprovalStore, plan): return store.propose("delete_firewall_alias", {"owned": True, "name": plan["name"]}, plan)
+def propose_publish(store: ApprovalStore, plan):
+    return store.propose("publish_service", {"source": plan["sources"], "port": plan["port"], "vmid": plan["vmid"], "pool": plan["pool"]}, plan)
+def propose_unpublish(store: ApprovalStore, plan): return store.propose("unpublish_service", {"owned": True}, plan)
 
 
 # ---------- execution
 def _backup(writer: OPNsenseWriter, directory: Path, audit: AuditLog, op_id: str) -> Path:
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     data = writer.download_config()
-    path = directory / f"opnsense-config-{time.strftime('%Y%m%d-%H%M%S')}.xml"
+    path = directory / f"opnsense-config-{time.strftime('%Y%m%d-%H%M%S')}-{op_id[:8]}.xml"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # contains secrets: private, owner-only
     with os.fdopen(fd, "wb") as f:
         f.write(data)
@@ -188,3 +221,59 @@ def execute_delete_rule(op_id, plan, store, writer, op, state, audit, backups, m
         raise RuntimeError(f"{e}. A deleted rule is not re-created automatically; restore from backup: {backup}") from e
     s = state.load(); s["resources"].pop(f"fwrule:{plan['name']}", None); state.save(s)
     audit.record(event="executed", op_id=op_id, action="delete_firewall_rule", uuid=plan["uuid"], backup=str(backup))
+
+
+def _settle_check(op, before, mgmt_check, present_fn, expect) -> bool:
+    return op.interface_state() == before and mgmt_check() and present_fn() == expect
+
+
+def execute_delete_alias(op_id, plan, store, writer, op, state, audit, backups):
+    store.authorize_execution(op_id, plan)
+    _backup(writer, backups, audit, op_id)
+    writer.del_alias(plan["uuid"]); writer.reconfigure_aliases()
+    if any(a["name"] == plan["name"] for a in op.alias_rows()):
+        raise RuntimeError("verification failed: alias still present")
+    s = state.load(); s["resources"].pop(f"alias:{plan['name']}", None); state.save(s)
+    audit.record(event="executed", op_id=op_id, action="delete_firewall_alias", name=plan["name"])
+
+
+def execute_publish(op_id, plan, store, writer, op, state, audit, backups, mgmt_check, settle=lambda: time.sleep(3)):
+    """Port-forward one port on WAN from the configured LAN sources to one managed VM. Same backup/verify/self-undo as rules."""
+    store.authorize_execution(op_id, plan)
+    backup = _backup(writer, backups, audit, op_id)
+    before = op.interface_state()
+    present = lambda u: (lambda: any(r["uuid"] == u for r in op.search("/firewall/d_nat/searchRule")["rows"]))
+    uuid = writer.add_nat_rule({
+        "disabled": "0", "interface": "wan", "ipprotocol": "inet", "protocol": "tcp", "natreflection": "disable", "pass": "pass",
+        "source": {"network": ",".join(plan["sources"]), "port": "", "not": "0"},
+        "destination": {"network": "wanip", "port": plan["port"], "not": "0"},
+        "target": plan["target_ip"], "local-port": plan["port"], "descr": TAG + plan["name"]})
+    try:
+        writer.apply(); settle()
+        if not _settle_check(op, before, mgmt_check, present(uuid), True):
+            raise RuntimeError("verification failed after apply")
+    except Exception as e:
+        audit.record(event="execute_failed", op_id=op_id, error=str(e)[:300], nat=uuid, backup=str(backup))
+        undone = False
+        try:
+            writer.del_nat_rule(uuid); writer.apply(); settle()
+            undone = _settle_check(op, before, mgmt_check, present(uuid), False)
+        except Exception as e2:
+            audit.record(event="undo_failed", op_id=op_id, error=str(e2)[:200])
+        raise RuntimeError(f"{e}. {'Forward removed again.' if undone else 'UNDO NOT VERIFIED - check the firewall.'} Config backup: {backup}") from e
+    s = state.load(); s["resources"][f"publish:{plan['name']}"] = {"type": "nat_forward", "uuid": uuid, "managed": True, "vmid": plan["vmid"]}
+    state.save(s)
+    audit.record(event="executed", op_id=op_id, action="publish_service", uuid=uuid, backup=str(backup))
+    return {"uuid": uuid, "backup": str(backup)}
+
+
+def execute_unpublish(op_id, plan, store, writer, op, state, audit, backups, mgmt_check, settle=lambda: time.sleep(3)):
+    store.authorize_execution(op_id, plan)
+    backup = _backup(writer, backups, audit, op_id)
+    before = op.interface_state()
+    writer.del_nat_rule(plan["uuid"]); writer.apply(); settle()
+    gone = lambda: any(r["uuid"] == plan["uuid"] for r in op.search("/firewall/d_nat/searchRule")["rows"])
+    if not _settle_check(op, before, mgmt_check, gone, False):
+        raise RuntimeError(f"verification failed after removing forward. Config backup: {backup}")
+    s = state.load(); s["resources"].pop(f"publish:{plan['name']}", None); state.save(s)
+    audit.record(event="executed", op_id=op_id, action="unpublish_service", uuid=plan["uuid"], backup=str(backup))

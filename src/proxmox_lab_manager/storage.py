@@ -65,6 +65,34 @@ class ProxmoxWriter:
         return self._task(self._http.delete(f"/nodes/{node}/qemu/{vmid}",
                                             params={"purge": 1, "destroy-unreferenced-disks": 1}))
 
+    # --- Phase 4+: VM config, snapshots, guest agent. Config keys are whitelisted; nothing else can be set.
+    CONFIG_KEYS = {"net0", "ipconfig0", "nameserver", "searchdomain", "cores", "memory", "agent"}
+
+    def configure_vm(self, node: str, vmid: int, params: dict):
+        if bad := set(params) - self.CONFIG_KEYS:
+            raise PreflightError(f"VM config keys not allowed: {sorted(bad)}")
+        return self._task(self._http.put(f"/nodes/{node}/qemu/{vmid}/config", data=params))
+
+    def snapshot_vm(self, node: str, vmid: int, name: str):
+        return self._task(self._http.post(f"/nodes/{node}/qemu/{vmid}/snapshot", data={"snapname": name}))
+
+    def rollback_vm(self, node: str, vmid: int, name: str):
+        return self._task(self._http.post(f"/nodes/{node}/qemu/{vmid}/snapshot/{name}/rollback"))
+
+    def delete_snapshot(self, node: str, vmid: int, name: str):
+        return self._task(self._http.delete(f"/nodes/{node}/qemu/{vmid}/snapshot/{name}"))
+
+    def agent_exec(self, node: str, vmid: int, argv: list[str], stdin: str = "") -> int:
+        data = {"command": argv, **({"input-data": stdin} if stdin else {})}
+        r = self._http.post(f"/nodes/{node}/qemu/{vmid}/agent/exec", data=data)
+        r.raise_for_status()
+        return r.json()["data"]["pid"]
+
+    def agent_exec_status(self, node: str, vmid: int, pid: int) -> dict:
+        r = self._http.get(f"/nodes/{node}/qemu/{vmid}/agent/exec-status", params={"pid": pid})
+        r.raise_for_status()
+        return r.json()["data"]
+
     def set_storage_content(self, storage: str, content: list[str]) -> None:
         r = self._http.put(f"/storage/{storage}", data={"content": ",".join(content)})
         r.raise_for_status()

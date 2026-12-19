@@ -69,7 +69,8 @@ def plan_template(px, node, *, vmid, name, image_volid, disk_storage, bridge, ci
             "cores": cores, "memory_mb": mem_gb * 1024, "profile": profile, "boot_disk_gb": disk_gb}
 
 
-def plan_clone(px, node, *, template_vmid, vmid, name, pool, disk_gb, start=True) -> dict:
+def plan_clone(px, node, *, template_vmid, vmid, name, pool, disk_gb, start=True, bridge=None, ip=None, gateway=None,
+               nameserver=None, vulnerable=False) -> dict:
     rows = {r["vmid"]: r for r in _vm_rows(px)}
     t = rows.get(template_vmid)
     if not t or not t.get("template"):
@@ -80,10 +81,17 @@ def plan_clone(px, node, *, template_vmid, vmid, name, pool, disk_gb, start=True
         raise PreflightError(f"a VM named '{name}' already exists")
     cfg = px.vm_config(node, template_vmid)
     storage = cfg["scsi0"].split(":")[0]
-    bridge = cfg["net0"].split("bridge=")[1].split(",")[0]
+    template_bridge = cfg["net0"].split("bridge=")[1].split(",")[0]
+    bridge = bridge or template_bridge
+    if bridge not in {b["iface"] for b in px.networks(node)}:
+        raise PreflightError(f"bridge '{bridge}' does not exist")
+    if bool(ip) != bool(gateway):
+        raise PreflightError("a static address needs both ip (CIDR) and gateway")
     cores, mem = int(cfg["cores"]), int(cfg["memory"])
     return {"node": node, "template_vmid": template_vmid, "vmid": vmid, "name": name, "pool": pool,
-            "storage": storage, "bridge": bridge, "cores": cores, "memory_mb": mem, "disk_gb": disk_gb, "start": start}
+            "storage": storage, "bridge": bridge, "cores": cores, "memory_mb": mem, "disk_gb": disk_gb, "start": start,
+            "template_bridge": template_bridge, "ip": ip, "gateway": gateway, "nameserver": nameserver,
+            "vulnerable": vulnerable}
 
 
 def plan_delete(px, node, vmid) -> dict:
@@ -121,7 +129,7 @@ def propose_template(store: ApprovalStore, plan):
 def propose_clone(store: ApprovalStore, plan):
     return store.propose("clone_template", {"vmid": plan["vmid"], "pool": plan["pool"], "bridges": [plan["bridge"]],
         "storage": plan["storage"], "vcpus": plan["cores"], "memory_gb": plan["memory_mb"] // 1024,
-        "disk_gb": plan["disk_gb"]}, plan)
+        "disk_gb": plan["disk_gb"], "vulnerable": plan["vulnerable"]}, plan)
 
 
 # ---------- execution
@@ -196,7 +204,8 @@ def execute_template(op_id, plan, store, writer, px, state: StateStore, audit):
 
 def execute_clone(op_id, plan, store, writer, px, state, audit, ip_timeout=300, sleep=time.sleep):
     rebuild = lambda: plan_clone(px, plan["node"], template_vmid=plan["template_vmid"], vmid=plan["vmid"], name=plan["name"],
-                                 pool=plan["pool"], disk_gb=plan["disk_gb"], start=plan["start"])
+                                 pool=plan["pool"], disk_gb=plan["disk_gb"], start=plan["start"], bridge=plan["bridge"],
+                                 ip=plan["ip"], gateway=plan["gateway"], nameserver=plan["nameserver"], vulnerable=plan["vulnerable"])
     _guard(op_id, plan, store, rebuild)
     n, vmid = plan["node"], plan["vmid"]
     try:
@@ -208,6 +217,14 @@ def execute_clone(op_id, plan, store, writer, px, state, audit, ip_timeout=300, 
             raise
         _wait(px, n, upid)
         _wait(px, n, writer.resize_disk(n, vmid, "scsi0", f"{plan['disk_gb']}G"))
+        net = {}
+        if plan["bridge"] != plan["template_bridge"]:  # attach before first boot so it never touches the template's network
+            net["net0"] = f"virtio,bridge={plan['bridge']}"
+        if plan["ip"]:
+            net["ipconfig0"] = f"ip={plan['ip']},gw={plan['gateway']}"
+            net["nameserver"] = plan["nameserver"] or plan["gateway"]
+        if net:
+            _wait(px, n, writer.configure_vm(n, vmid, net))
         ips = None
         if plan["start"]:
             _wait(px, n, writer.start_vm(n, vmid))
@@ -215,6 +232,8 @@ def execute_clone(op_id, plan, store, writer, px, state, audit, ip_timeout=300, 
             while not ips and time.monotonic() < deadline:
                 sleep(5)
                 ips = px.guest_ips(n, vmid)
+            if not ips:
+                raise RuntimeError("VM started but the guest agent reported no address in time")
     except Exception as e:
         audit.record(event="execute_failed", op_id=op_id, vmid=vmid, error=str(e)[:300])
         raise
@@ -245,3 +264,29 @@ def execute_delete(op_id, plan, store, writer, px, state, audit):
     s["operations"][op_id] = {"action": "delete_vm", "result": "ok", "vmid": vmid}
     state.save(s)
     audit.record(event="executed", op_id=op_id, action="delete_vm", vmid=vmid, destroyed=plan["destroys_disks"])
+
+
+# ---------- snapshots (auto on managed VMs: reversible, and they are the way to recover from a bad change)
+def plan_snapshot(px, node, vmid, name, action="snapshot") -> dict:
+    r = next((r for r in _vm_rows(px) if r["vmid"] == vmid), None)
+    if not r or r.get("template"):
+        raise PreflightError(f"vm {vmid} not found or is a template")
+    existing = {s["name"] for s in px.snapshots(node, vmid)}
+    if action == "snapshot" and name in existing:
+        raise PreflightError(f"snapshot '{name}' already exists")
+    if action != "snapshot" and name not in existing:
+        raise PreflightError(f"snapshot '{name}' does not exist")
+    return {"node": node, "vmid": vmid, "pool": r.get("pool"), "name": name, "action": action}
+
+
+def propose_snapshot(store: ApprovalStore, plan):
+    act = {"snapshot": "snapshot_vm", "rollback": "restore_snapshot"}[plan["action"]]
+    return store.propose(act, {"vmid": plan["vmid"], "pool": plan["pool"]}, plan)
+
+
+def execute_snapshot(op_id, plan, store, writer, px, audit):
+    _guard(op_id, plan, store, lambda: plan_snapshot(px, plan["node"], plan["vmid"], plan["name"], plan["action"]))
+    n, vmid = plan["node"], plan["vmid"]
+    call = {"snapshot": writer.snapshot_vm, "rollback": writer.rollback_vm}[plan["action"]]
+    _wait(px, n, call(n, vmid, plan["name"]))
+    audit.record(event="executed", op_id=op_id, action=plan["action"], vmid=vmid, snapshot=plan["name"])

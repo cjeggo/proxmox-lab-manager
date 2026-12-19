@@ -141,4 +141,4 @@ def test_only_owned_rules_can_be_deleted(env):
 
 def test_writer_surface_is_exactly_the_reviewed_set():
     assert sorted(m for m in dir(firewall.OPNsenseWriter) if not m.startswith("_")) == [
-        "add_alias", "add_rule", "apply", "del_rule", "download_config", "reconfigure_aliases"]
+        "add_alias", "add_nat_rule", "add_rule", "apply", "del_alias", "del_nat_rule", "del_rule", "download_config", "reconfigure_aliases"]
