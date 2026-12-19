@@ -53,6 +53,13 @@ uv run plm rollback <name> [snapshot]           # restore a managed VM to its cl
 uv run plm down <name>                          # delete a managed VM, its disks and its published port
 ```
 
+### Building an environment for yourself
+A session can create what it needs and throw it away, without approval: `create_environment` (several VMs, all or nothing,
+wired together by name, optional `ttl_hours` for automatic cleanup), `create_k3s_cluster` + `k3s_kubeconfig` (Kubernetes),
+`stand_up_vm` with a recipe or its own script and smoke test, `vm_exec` (optionally with a temporary internet window),
+`rollback_vm` and `tear_down_vm`. Segments without internet get a narrow, always-closed egress window when a script needs one.
+A failed build removes itself; `keep_on_failure` keeps it for inspection.
+
 ### How another session learns about all this
 The MCP server sends a usage guide to every client when it connects (the MCP `instructions` field), so any session or
 tool that registers the server knows to call `lab_status` first, which lists what is built, the profiles (`small-linux`,

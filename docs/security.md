@@ -27,6 +27,8 @@ pointing it at anything you care about.
   VM, never to private, CGNAT or link-local space, opened for a recipe's install step and always closed afterwards
   (`finally`), even on failure. `plm verify` re-checks that no window is left open and that isolated VMs cannot reach the
   internet, the home network or the firewall.
+- Any segment without internet gets the same window when a script asks for `internet`; `vm_exec(internet=True)` opens it
+  only for that command. Windows are per VM, web + DNS only, never private ranges, always closed in a `finally`.
 - Publishing is a single-port forward from the configured LAN to one manager-built VM.
 
 ## DNS and DHCP
@@ -58,6 +60,10 @@ pointing it at anything you care about.
 - Operations proposed through the generic `propose_operation` tool carry a caller-supplied target that policy cannot
   tie to the plan, so they are *never* automatic: a human reviews the exact plan. Built-in tools derive their own target
   from their own plan.
+
+## Resource hygiene
+- Builds are capacity-checked, serialised, and failed builds remove themselves. `ttl_hours` makes a VM expire; expired VMs are
+  reaped at the start of every build (and by `reap_expired`). Environments are all-or-nothing.
 
 ## Known limits
 - OPNsense 26.7 removed savepoint/rollback. Firewall changes are backup -> add -> apply -> verify -> self-undo. A change

@@ -1,4 +1,6 @@
 """stand_up orchestration with the layers below faked: ordering, and that the egress window always closes."""
+import time
+
 import pytest
 
 from proxmox_lab_manager import firewall, guest, provision, vms
@@ -215,3 +217,73 @@ def test_access_rule_that_reaches_management_is_refused_by_policy():
     p = Policy(firewall_interfaces={"lab"}, management_cidrs=["192.0.2.0/24"])
     t = dict(interface="lab", action="pass", source=["198.51.100.0/24"], destination=["192.0.2.10"], ports=["22"], firewall_ips=[])
     assert p.classify("create_firewall_rule", t)[0] == PROHIBITED
+
+
+# ---- sessions building for themselves: cleanup, ttl, environments, internet windows
+def _ok(monkeypatch):
+    monkeypatch.setattr(guest, "run", lambda *a, **k: {"exitcode": 0, "out": "", "err": ""})
+
+
+def test_failed_build_removes_itself_but_never_a_vm_it_did_not_create(ctx, monkeypatch):
+    removed = []
+    monkeypatch.setattr(provision, "tear_down", lambda c, n: removed.append(n))
+    monkeypatch.setattr(guest, "run", lambda *a, **k: {"exitcode": 7, "out": "", "err": "boom"})
+    with pytest.raises(RuntimeError, match="failed build removed"):
+        provision.stand_up(ctx, name="mine", script="false", network="targets", sleep=lambda s: None)
+    assert removed == ["mine"]
+    removed.clear()
+    with pytest.raises(RuntimeError, match="kept for inspection"):
+        provision.stand_up(ctx, name="mine2", script="false", network="targets", keep_on_failure=True, sleep=lambda s: None)
+    assert removed == []
+    # a name clash is a preflight error raised BEFORE anything is created: the existing VM must survive
+    monkeypatch.setattr(vms, "plan_clone", lambda *a, **k: (_ for _ in ()).throw(PreflightError("a VM named 'x' already exists")))
+    with pytest.raises(PreflightError, match="already exists"):
+        provision.stand_up(ctx, name="x", network="targets", sleep=lambda s: None)
+    assert removed == []
+
+
+def test_ttl_and_environment_are_recorded_and_reap_removes_only_expired(ctx, monkeypatch):
+    _ok(monkeypatch)
+    out = provision.stand_up(ctx, name="short", network="targets", ttl_hours=2, environment="e1", sleep=lambda s: None)
+    rec = ctx.state.load()["resources"]["short"]
+    assert out["expires_in_hours"] == 2 and rec["environment"] == "e1" and rec["expires"] > time.time()
+    s = ctx.state.load(); s["resources"]["old"] = {"type": "vm", "vmid": 9, "expires": 1}; s["resources"]["forever"] = {"type": "vm", "vmid": 8}; ctx.state.save(s)
+    gone = []
+    monkeypatch.setattr(provision, "tear_down", lambda c, n: gone.append(n))
+    assert provision.reap(ctx) == ["old"] and gone == ["old"]
+
+
+def test_environment_is_all_or_nothing_and_wires_hosts(ctx, monkeypatch):
+    calls, ran = [], []
+    def fake_stand_up(c, *, name, **kw):
+        if name == "e-bad":
+            raise RuntimeError("build failed")
+        calls.append(name); return {"name": name, "ip": f"203.0.113.{20 + len(calls)}", "network": "targets"}
+    monkeypatch.setattr(provision, "stand_up", fake_stand_up)
+    monkeypatch.setattr(provision, "run_in_vm", lambda c, n, script, **k: (ran.append((n, script)), {"exitcode": 0, "out": "", "err": ""})[1])
+    destroyed = []
+    monkeypatch.setattr(provision, "destroy_environment", lambda c, e: destroyed.append(e))
+    with pytest.raises(RuntimeError):
+        provision.create_environment(ctx, "e", [{"name": "web"}, {"name": "bad"}])
+    assert destroyed == ["e"] and ran == []                                           # nothing half-wired is left behind
+    calls.clear()
+    res = provision.create_environment(ctx, "e", [{"name": "web"}, {"name": "db", "profile": "standard-linux"}])
+    assert sorted(res["vms"]) == ["e-db", "e-web"]
+    assert [n for n, _ in ran] == ["e-web", "e-db"]
+    hosts = ran[0][1]
+    assert "203.0.113.21 e-web web" in hosts and "203.0.113.22 e-db db" in hosts and "BEGIN plm-env" in hosts
+    with pytest.raises(PreflightError, match="unknown VM spec keys"):
+        provision.create_environment(ctx, "z", [{"name": "x", "disk": 1}])
+    with pytest.raises(PreflightError, match="lowercase"):
+        provision.create_environment(ctx, "Bad_Env", [{"name": "x"}])
+
+
+def test_internet_window_opens_only_where_the_segment_has_no_internet(ctx, monkeypatch):
+    _ok(monkeypatch)
+    ctx.networks["infra"] = {"bridge": "br_t", "interface": "infra", "cidr": "203.0.113.0/24", "gateway": "203.0.113.1"}       # no internet
+    ctx.networks["open"] = {"bridge": "br_t", "interface": "open", "cidr": "203.0.113.0/24", "gateway": "203.0.113.1", "internet": True}
+    for net, expect in (("targets", 2), ("infra", 2), ("open", 0)):
+        ctx.log.clear()
+        provision.stand_up(ctx, name=f"v-{net}", network=net, script="echo hi", internet=True, sleep=lambda s: None)
+        assert [e[0] for e in ctx.log].count("open") == expect, net
+        assert [e[0] for e in ctx.log].count("close") == expect, net                    # and always closed again
