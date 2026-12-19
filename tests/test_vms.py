@@ -78,19 +78,20 @@ def tpl_plan(px, **kw):
 def test_template_then_clone_end_to_end(env):
     fake, px, w, store, state, audit = env
     plan = tpl_plan(px)
-    op = vms.propose_template(store, plan); assert op["status"] == "pending"
-    with pytest.raises(PermissionError):
-        vms.execute_template(op["op_id"], plan, store, w, px, state, audit)
+    op = vms.propose_template(store, plan); assert op["status"] == "approved"   # in-guardrail builds need no human
+    with pytest.raises(PermissionError, match="differs"):                        # ...but only the exact planned op runs
+        vms.execute_template(op["op_id"], {**plan, "bridge": "vmbr9"}, store, w, px, state, audit)
     assert fake.calls == []
-    store.approve(op["op_id"], "t")
     vms.execute_template(op["op_id"], plan, store, w, px, state, audit)
+    with pytest.raises(PermissionError, match="already executed"):
+        vms.execute_template(op["op_id"], plan, store, w, px, state, audit)
     create = next(c for c in fake.calls if c[1] == "/nodes/n1/qemu")
     assert "import-from%3Dbulk%3Aimport%2Frocky.qcow2" in create[2] or "import-from=bulk" in create[2]
     assert "cpu=host" in create[2] and "AAAA" not in create[2].split("sshkeys=")[1][:3]   # key is url-encoded
     assert fake.vms[1200]["template"] == 1
 
     cplan = vms.plan_clone(px, "n1", template_vmid=1200, vmid=1201, name="vm1", pool="plm", disk_gb=32)
-    cop = vms.propose_clone(store, cplan); store.approve(cop["op_id"], "t")
+    cop = vms.propose_clone(store, cplan); assert cop["status"] == "approved"
     res = vms.execute_clone(cop["op_id"], cplan, store, w, px, state, audit, sleep=lambda s: None)
     assert res["ips"] == ["192.0.2.5"] and res["mac"] == "AA:BB:CC:DD:EE:FF"
     assert ("PUT", "/nodes/n1/qemu/1201/resize", "disk=scsi0&size=32G") in fake.calls
@@ -118,10 +119,10 @@ def test_template_preflight_or_policy_refuses(env, kw, why):
 def test_policy_blocks_unlisted_bridge_wrong_storage_and_protected_vm():
     p = Policy(**POLICY)
     base = {"vmid": 1200, "pool": "plm", "bridges": ["vmbr0"], "storage": "fast", "vcpus": 2, "memory_gb": 4, "disk_gb": 32}
-    assert p.classify("build_template", base)[0] == "approval"
+    assert p.classify("build_template", base)[0] == "auto"
     assert p.classify("build_template", {**base, "bridges": ["vmbr10"]})[0] == PROHIBITED
     assert p.classify("build_template", {**base, "storage": "bulk"})[0] == PROHIBITED
-    assert p.classify("build_template", {**base, "storage": "bulk", "disposable": True})[0] == "approval"
+    assert p.classify("build_template", {**base, "storage": "bulk", "disposable": True})[0] == "auto"
     assert p.classify("build_template", {**base, "vmid": 106})[0] == PROHIBITED
     assert p.classify("clone_template", {**base, "vcpus": 64})[0] == PROHIBITED
 
@@ -129,7 +130,7 @@ def test_policy_blocks_unlisted_bridge_wrong_storage_and_protected_vm():
 def test_image_download_policy(env):
     fake, px, w, store, *_ = env
     ok = vms.plan_image(px, "n1", "bulk", "https://dl.example.org/x.qcow2", "x.qcow2", "a" * 64)
-    assert vms.propose_image(store, ok)["status"] == "pending"
+    assert vms.propose_image(store, ok)["status"] == "approved"
     bad = {**ok, "url": "https://evil.example.net/x.qcow2"}
     assert vms.propose_image(store, bad)["status"] == "denied"
     with pytest.raises(PreflightError, match="checksum"):

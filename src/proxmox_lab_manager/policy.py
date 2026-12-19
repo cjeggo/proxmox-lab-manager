@@ -48,7 +48,7 @@ class Policy:
                 return PROHIBITED, "image source host is not allowlisted"
             if self.storage_roles.get(t.get("storage")) != "bulk":
                 return PROHIBITED, "images may only be stored on a bulk storage"
-            return APPROVAL, "downloads an image from an allowlisted host"
+            return AUTO, "allowlisted image host, bulk storage (checksum required by the plan)"
         if action in ("build_template", "clone_template"):
             lo, hi = self.managed_vmid_range
             if not lo <= int(t.get("vmid", 0)) <= hi:
@@ -61,7 +61,7 @@ class Policy:
                 return PROHIBITED, "VM disks belong on fast storage unless the VM is disposable"
             if errs := self.check_limits(t.get("vcpus", 0), t.get("memory_gb", 0), t.get("disk_gb", 0)):
                 return PROHIBITED, "; ".join(errs)
-            return APPROVAL, "creates a managed VM"
+            return AUTO, "managed VM inside all guardrails (range, pool, bridge, storage, limits)"
         if action == "set_storage_content":
             role = self.storage_roles.get(t.get("storage", ""))
             if role is None:

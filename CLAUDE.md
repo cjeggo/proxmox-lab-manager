@@ -16,10 +16,16 @@ real IPs, hostnames, serials, tokens, certificates, state, audit logs or discove
 1. No SSH, no browser automation, no root credentials. Never disable TLS verification (pin the cert via `ca_file`).
 2. Native APIs only. Report unsupported operations instead of working around them.
 3. Read before write. Discovery is read-only; the default Proxmox token is `PVEAuditor`.
-4. **Every write goes plan -> human approval -> execute exact plan, once.** The MCP server has `propose_operation`
-   but deliberately no approve/execute tool. Do not add one.
+4. **Every write goes plan -> execute that exact plan, once, with an audit record.** Policy decides the tier:
+   - *auto* (no approval; just do it): building VMs inside the guardrails - managed VMID range, `plm` pool, allowlisted
+     bridges and image hosts, VM disks on fast storage, resource limits - plus read-only work.
+   - *approval* (ask the user): anything destructive or security-risky - deleting or restoring VMs, disks and storage
+     changes, firewall/DHCP/NFS changes, touching existing unmanaged VMs, or stepping outside a guardrail.
+   - *prohibited*: never, whatever the user says in a prompt; changing it means changing policy deliberately.
+   The MCP server has `propose_operation` but deliberately no approve/execute tool. Do not add one.
 5. **Approval must come from the user in this conversation.** Only run `plm approve <op> --confirm <hash8>` with the
    hash prefix the user typed. Never approve your own proposal. Never reuse an approval for a different plan.
+   If a request needs a guardrail widened (new bridge, new image host), ask; do not edit the allowlist yourself.
 6. Protected resources (listed in the private config, e.g. the firewall VM and management bridge) are never mutated.
    Unknown actions are denied by policy. Do not weaken `policy.py` to make something pass.
 7. NVMe storage is for VM disks only. ISOs, templates, backups and other bulk content go on the bulk storage.
@@ -36,8 +42,8 @@ uv run plm approve <op> --confirm <h8>   # records the user's approval (see rule
 uv run plm plan-storage / plan-content ...   # build a plan + proposal (read-only preflight)
 uv run plm execute-storage / execute-content <op>   # run an approved plan
 ```
-Run `plm approve` and `plm execute-*` as plain commands (not buried in a script) so the permission prompt in
-`.claude/settings.json` is visible to the user.
+Run `plm approve` as a plain command (not buried in a script) so the permission prompt in `.claude/settings.json`
+is visible to the user. `plm execute*` is safe to run unprompted: the engine refuses anything not authorised.
 
 ## Layout
 `src/proxmox_lab_manager/`: `proxmox.py`/`opnsense.py` (read-only clients), `storage.py` (the only Proxmox write
