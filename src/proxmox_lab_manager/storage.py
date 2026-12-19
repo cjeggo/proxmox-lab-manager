@@ -98,12 +98,17 @@ def execute(op_id: str, plan: dict, store: ApprovalStore, writer: ProxmoxWriter,
     return st
 
 
+def _content_list(raw: str | None) -> list[str]:
+    """Proxmox stores an empty content list as the literal string 'none'."""
+    return sorted(c for c in (raw or "").split(",") if c and c != "none")
+
+
 def build_content_plan(px: ProxmoxClient, node: str, storage: str, content: list[str]) -> dict:
     """Read-only. Refuses if removing a content type would hide files that are still there."""
     cur = next((s for s in px.storage(node) if s["storage"] == storage), None)
     if not cur:
         raise PreflightError(f"storage '{storage}' not found")
-    before = sorted(c for c in (cur.get("content") or "").split(",") if c)
+    before = _content_list(cur.get("content"))
     new = sorted(set(content))
     for ctype in set(before) - set(new):
         if ctype in BULK_CONTENT | {"images", "rootdir"}:
@@ -129,7 +134,7 @@ def execute_content(op_id: str, plan: dict, store: ApprovalStore, writer: Proxmo
             store.release(op_id, f"rejected {e.response.status_code}")
         raise
     now = next(s for s in px.storage(plan["node"]) if s["storage"] == plan["storage"])
-    got = sorted(c for c in (now.get("content") or "").split(",") if c)
+    got = _content_list(now.get("content"))
     audit.record(event="executed", op_id=op_id, storage=plan["storage"], before=plan["before"], after=got)
     if got != plan["content"]:
         raise RuntimeError(f"verification failed: expected {plan['content']}, got {got}")

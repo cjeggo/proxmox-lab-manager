@@ -23,7 +23,7 @@ class FakePVE:
         if req.method == "PUT":
             sid = path.rsplit("/", 1)[1]
             self.puts.append((sid, req.content.decode()))
-            self.cfg[sid] = req.content.decode().removeprefix("content=").replace("%2C", ",")
+            self.cfg[sid] = req.content.decode().removeprefix("content=").replace("%2C", ",") or "none"
             return httpx.Response(200, json={"data": None})
         if path == "/nodes/n1/storage":
             return httpx.Response(200, json={"data": [{"storage": k, "content": v} for k, v in self.cfg.items()]})
@@ -60,6 +60,12 @@ def test_approved_change_applies_and_verifies(tmp_path):
     store.approve(op["op_id"], "tester")
     storage.execute_content(op["op_id"], plan, store, w, px, a)
     assert fake.puts == [("host", "content=")]
+
+
+def test_none_is_an_empty_list(tmp_path):
+    fake = FakePVE(); fake.cfg["host"] = "none"
+    px, *_ = env(tmp_path, fake)
+    assert storage.build_content_plan(px, "n1", "host", [])["before"] == []
 
 
 def test_bulk_types_prohibited_on_fast_and_host_storage(tmp_path):
