@@ -120,6 +120,18 @@ def main(argv=None):
         print(json.dumps(bake.bake(ctx, name=kv.get("name", "rocky10-base-tpl"), user=d["ciuser"],
               key=str(Path(d["ssh_public_key_file"]).expanduser().with_suffix("")), seed_script=(rd / "bake-base.sh").read_text(),
               seal_script=(rd / "bake-seal.sh").read_text())))
+    elif a[:1] == ["verify"]:  # plm verify  (exit 1 if any check fails)
+        from . import provision, verify
+        res = verify.run(provision.build_ctx())
+        for r in res:
+            print(("PASS " if r["ok"] else "FAIL ") + r["check"] + (f"  [{r['detail']}]" if r["detail"] and not r["ok"] else ""))
+        sys.exit(0 if all(r["ok"] for r in res) else 1)
+    elif a[:1] == ["allow"] and len(a) == 4:  # plm allow <from-network> <vm-name> <port>
+        from . import provision
+        print(json.dumps(provision.allow_access(provision.build_ctx(), source_network=a[1], target=a[2], port=a[3])))
+    elif a[:1] == ["unallow"] and len(a) == 4:
+        from . import provision
+        print(json.dumps(provision.remove_access(provision.build_ctx(), source_network=a[1], target=a[2], port=a[3])))
     elif a[:1] == ["down"] and len(a) == 2:  # plm down <name>
         from . import provision
         print(json.dumps(provision.tear_down(provision.build_ctx(), a[1]), indent=2))

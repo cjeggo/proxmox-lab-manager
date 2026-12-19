@@ -48,6 +48,7 @@ uv run plm plan-storage / plan-content ...   # build a plan + proposal (read-onl
 uv run plm execute-storage / execute-content <op>   # run an approved plan
 uv run plm up <name> [recipe=..] [network=..] [publish=..]   # stand up + smoke-test a managed VM (also MCP stand_up_vm)
 uv run plm down <name> | rollback <name> [snapshot]
+uv run plm verify | allow <network> <vm> <port> | unallow ...   # safety checks; one-port access between lab networks
 uv run plm bake [name=..] [seed=..]    # rebuild the base template (guest-exec unblocked, podman baked) from the seed
 ```
 Run `plm approve` as a plain command (not buried in a script) so the permission prompt in `.claude/settings.json`

@@ -171,3 +171,47 @@ def test_server_carries_its_own_usage_guide():
     from proxmox_lab_manager import mcp_server
     assert "lab_status" in mcp_server.INSTRUCTIONS and "stand_up_vm" in mcp_server.INSTRUCTIONS
     assert mcp_server.mcp.instructions == mcp_server.INSTRUCTIONS
+
+
+def test_verify_flags_leftover_egress_and_wan_rules_and_isolation_breaches(monkeypatch):
+    from proxmox_lab_manager import verify
+    rows = [{"description": "[plm] egress x web", "interface": "opt1"}, {"description": "[plm] oops", "interface": "wan"}]
+    class OP:
+        def search(self, p): return {"rows": rows}
+        def interface_state(self): return {"vtnet0": "up", "vtnet1": "down"}
+    c = type("C", (), {"op": OP()})()
+    res = {r["check"]: r["ok"] for r in verify.check_firewall(c)}
+    assert res == {"no leftover egress windows": False, "no manager filter rule on WAN": False, "lab interfaces up": False}
+
+    class PX:
+        def resources(self, k=None): return [{"vmid": 5, "status": "running"}]
+    class OP2:
+        def interfaces(self): return {"rows": [{"identifier": "wan", "addr4": "192.0.2.1/24"}, {"identifier": "opt1", "addr4": "203.0.113.1/24"}]}
+    st = type("S", (), {"load": lambda s: {"resources": {"vm": {"type": "vm", "vmid": 5, "network": "targets"}}}})()
+    c2 = type("C", (), {"px": PX(), "op": OP2(), "state": st, "networks": {"targets": {"isolated": True}}, "pw": object(), "node": "n"})()
+    monkeypatch.setattr(verify, "guest", type("G", (), {"run": staticmethod(lambda *a, **k: {"out": "OPEN\n", "err": ""})})())      # the VM can connect: breach
+    assert not any(r["ok"] for r in verify.check_isolation(c2))
+    monkeypatch.setattr(verify, "guest", type("G", (), {"run": staticmethod(lambda *a, **k: {"out": "CLOSED\n", "err": ""})})())
+    assert all(r["ok"] for r in verify.check_isolation(c2))
+
+
+def test_allow_access_is_one_port_one_vm_and_only_for_routed_networks(ctx, monkeypatch):
+    s = ctx.state.load(); s["resources"]["tgt"] = {"type": "vm", "vmid": 1300, "ip": "203.0.113.30"}; ctx.state.save(s)
+    ctx.networks["attacker"] = {"bridge": "br_a", "interface": "lab", "cidr": "198.51.100.0/24", "gateway": "198.51.100.1"}
+    seen = []
+    monkeypatch.setattr(provision, "_rule", lambda c, **kw: seen.append(kw))
+    out = provision.allow_access(ctx, source_network="attacker", target="tgt", port=8080)
+    assert seen == [dict(interface="lab", action="pass", protocol="TCP", source="198.51.100.0/24", destination="203.0.113.30",
+                         destination_port="8080", description="access attacker to tgt port 8080")]
+    assert "tcp/8080" in out["allowed"]
+    with pytest.raises(PreflightError, match="not a routed lab network"):
+        provision.allow_access(ctx, source_network="home", target="tgt", port=22)        # the home LAN has no firewall interface here
+    with pytest.raises(PreflightError, match="no manager-owned VM"):
+        provision.allow_access(ctx, source_network="attacker", target="ghost", port=22)
+
+
+def test_access_rule_that_reaches_management_is_refused_by_policy():
+    from proxmox_lab_manager.policy import PROHIBITED
+    p = Policy(firewall_interfaces={"lab"}, management_cidrs=["192.0.2.0/24"])
+    t = dict(interface="lab", action="pass", source=["198.51.100.0/24"], destination=["192.0.2.10"], ports=["22"], firewall_ips=[])
+    assert p.classify("create_firewall_rule", t)[0] == PROHIBITED

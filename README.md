@@ -44,6 +44,8 @@ uv run plm pending             # operations awaiting human approval
 uv run plm approve <op-id>     # human approval of an exact plan (type the hash prefix to confirm)
 uv run plm up <name> recipe=juice-shop          # build, provision, smoke-test and publish a VM end to end
 uv run plm up <name> network=<lab-network>      # plain VM on a lab network (static address, guest agent)
+uv run plm verify                               # prove the lab is still safe (isolation, no open windows, published ports, drift)
+uv run plm allow attacker <vm> <port>           # let one lab network reach one port on one managed VM
 uv run plm bake                                 # (re)build the base template the VMs clone from
 uv run plm rollback <name> [snapshot]           # restore a managed VM to its clean build
 uv run plm down <name>                          # delete a managed VM, its disks and its published port
@@ -83,6 +85,10 @@ tasks, interfaces, firewall rules and aliases, gateways, DHCP, routing, state dr
 provisioning tools `lab_status`, `stand_up_vm`, `vm_exec`, `power_vm`, `rollback_vm` and `tear_down_vm`. There is no tool that
 approves anything.
 See [docs/capability-map.md](docs/capability-map.md) for which API endpoints are verified.
+
+## Security
+See [docs/security.md](docs/security.md) for the trust boundaries, approval tiers, containment of vulnerable workloads, the deliberate
+exceptions and the privileges each identity needs. `plm verify` (MCP `verify_lab`) re-checks the live safety properties.
 
 ## Safety checks
 ```

@@ -98,9 +98,14 @@ def plan_delete_alias(op: OPNsenseClient, state: StateStore, name: str) -> dict:
     return {"name": name, "uuid": res["uuid"]}
 
 
+def nat_port(row: dict):
+    """OPNsense returns NAT rows with dotted keys ('destination.port'); older/other shapes use an underscore."""
+    return row.get("destination.port") or row.get("destination_port")
+
+
 def plan_publish(op: OPNsenseClient, *, name, vmid, pool, target_ip, port, sources) -> dict:
     rows = op.search("/firewall/d_nat/searchRule")["rows"]
-    if any(str(r.get("destination_port")) == str(port) and r.get("interface") in ("wan", "WAN") for r in rows):
+    if any(str(nat_port(r)) == str(port) and (r.get("interface") or "").lower() == "wan" for r in rows):
         raise PreflightError(f"port {port} is already forwarded on WAN")
     if any((r.get("descr") or "") == TAG + name for r in rows):
         raise PreflightError(f"a published service named '{name}' already exists")

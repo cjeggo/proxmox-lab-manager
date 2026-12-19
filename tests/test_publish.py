@@ -35,7 +35,7 @@ class Opn:
         if path == "/core/backup/download/this":
             return httpx.Response(200, content=b"<config/>")
         if path == "/firewall/d_nat/addRule":
-            self.body = json.loads(req.content)["rule"]; self.nat.append({"uuid": "n1", "descr": self.body["descr"], "destination_port": self.body["destination"]["port"], "interface": "wan"})
+            self.body = json.loads(req.content)["rule"]; self.nat.append({"uuid": "n1", "descr": self.body["descr"], "destination.port": self.body["destination"]["port"], "interface": "wan"})
             return httpx.Response(200, json={"result": "saved", "uuid": "n1"})
         if path.startswith("/firewall/d_nat/delRule"):
             self.nat.clear(); return httpx.Response(200, json={"result": "deleted"})
@@ -146,3 +146,7 @@ def test_cicustom_only_allows_a_vendor_snippet():
     for bad in ("user=bulk:snippets/x.yaml", "vendor=bulk:iso/x", "vendor=bulk:snippets/../../etc/passwd", "vendor=a:snippets/x,user=b:snippets/y"):
         with pytest.raises(PreflightError):
             w.configure_vm("n", 1300, {"cicustom": bad})
+
+
+def test_nat_port_reads_the_dotted_shape_opnsense_really_returns():
+    assert firewall.nat_port({"destination.port": "3000"}) == "3000" and firewall.nat_port({"destination_port": "22"}) == "22"

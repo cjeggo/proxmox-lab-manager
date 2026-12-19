@@ -280,3 +280,27 @@ def overview(ctx: Ctx) -> dict:
 def vms_storage(ctx) -> str:
     cfg = ctx.px.vm_config(ctx.node, ctx.template_vmid)
     return cfg["scsi0"].split(":")[0]
+
+
+def _access_rule_name(source_network, target, port) -> str:
+    return f"access {source_network} to {target} port {port}"
+
+
+def allow_access(ctx: Ctx, *, source_network, target, port) -> dict:
+    """Let one lab network reach ONE port on ONE managed VM (e.g. attacker -> a target). Return traffic is stateful; the
+    reverse direction stays closed. The rule is created on the source network's firewall interface."""
+    src = ctx.networks.get(source_network)
+    res = ctx.state.load()["resources"].get(target)
+    if not src or not src.get("interface") or not src.get("cidr"):
+        raise PreflightError(f"'{source_network}' is not a routed lab network (known: {sorted(k for k, v in ctx.networks.items() if v.get('interface'))})")
+    if not res or res.get("type") != "vm" or not res.get("ip"):
+        raise PreflightError(f"no manager-owned VM named '{target}' with a known address")
+    name = _access_rule_name(source_network, target, port)
+    _rule(ctx, interface=src["interface"], action="pass", protocol="TCP", source=src["cidr"], destination=res["ip"],
+          destination_port=str(port), description=name)
+    return {"allowed": f"{source_network} -> {target} ({res['ip']}) tcp/{port}", "rule": name}
+
+
+def remove_access(ctx: Ctx, *, source_network, target, port) -> dict:
+    _drop_rule(ctx, _access_rule_name(source_network, target, port))
+    return {"removed": _access_rule_name(source_network, target, port)}

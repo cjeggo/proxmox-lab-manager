@@ -253,6 +253,29 @@ def power_vm(vmid: int, action: str) -> dict:
 
 
 @mcp.tool()
+def allow_access(from_network: str, to_vm: str, port: int) -> dict:
+    """Let one lab network (e.g. 'attacker') reach one TCP port on one manager-built VM (e.g. a target). One direction only;
+    never reaches management or the firewall. Remove it with remove_access."""
+    from . import provision
+    return provision.allow_access(provision.build_ctx(), source_network=from_network, target=to_vm, port=port)
+
+
+@mcp.tool()
+def remove_access(from_network: str, to_vm: str, port: int) -> dict:
+    """Undo allow_access."""
+    from . import provision
+    return provision.remove_access(provision.build_ctx(), source_network=from_network, target=to_vm, port=port)
+
+
+@mcp.tool()
+def verify_lab() -> list:
+    """Run the lab's safety checks: isolated VMs cannot reach management, the firewall or the internet; published ports answer;
+    no leftover egress rules; interfaces up; storage roles respected; backups private. Returns pass/fail per check."""
+    from . import provision, verify
+    return verify.run(provision.build_ctx())
+
+
+@mcp.tool()
 def rollback_vm(name: str, snapshot: str = "clean-build") -> dict:
     """Restore a manager-owned VM to a snapshot (default: the clean build taken by stand_up_vm)."""
     from . import provision
