@@ -103,6 +103,17 @@ def main(argv=None):
     elif a[:1] == ["plan-delete-rule"] and len(a) == 2:
         plan = firewall.plan_delete_rule(OPNsenseClient(config.load().opnsense), runtime.state(), a[1])
         _show(firewall.propose_delete_rule(s, plan), plan)
+    elif a[:1] == ["up"] and len(a) >= 2:  # plm up <name> [recipe=juice-shop] [network=targets] [publish=3000] [disk=32]
+        from . import provision
+        kv = dict(x.split("=", 1) for x in a[2:])
+        print(json.dumps(provision.stand_up(provision.build_ctx(), name=a[1], recipe=kv.get("recipe"), network=kv.get("network"),
+              publish=int(kv["publish"]) if "publish" in kv else None, disk_gb=int(kv["disk"]) if "disk" in kv else None), indent=2))
+    elif a[:1] == ["down"] and len(a) == 2:  # plm down <name>
+        from . import provision
+        print(json.dumps(provision.tear_down(provision.build_ctx(), a[1]), indent=2))
+    elif a[:1] == ["rollback"] and len(a) in (2, 3):  # plm rollback <name> [snapshot]
+        from . import provision
+        print(json.dumps(provision.rollback(provision.build_ctx(), a[1], *a[2:]), indent=2))
     elif a[:1] == ["execute"] and len(a) == 2:  # runs an approved op, dispatching on its action
         op = json.loads(s._p(a[1]).read_text())
         px = ProxmoxClient(config.load().proxmox)
@@ -129,7 +140,7 @@ def main(argv=None):
         else:
             sys.exit(f"no executor for {act}")
     else:
-        sys.exit("usage: plm pending | show <op> | approve <op> [--confirm <hash8>] | plan-storage <serial> <name> | execute-storage <op> | plan-content <storage> <csv|none> | execute-content <op> | plan-image|plan-template|plan-clone ... | plan-delete <vmid> | plan-alias|plan-rule|plan-delete-rule ... | execute <op>")
+        sys.exit("usage: plm pending | show <op> | approve <op> [--confirm <hash8>] | plan-storage <serial> <name> | execute-storage <op> | plan-content <storage> <csv|none> | execute-content <op> | plan-image|plan-template|plan-clone ... | plan-delete <vmid> | plan-alias|plan-rule|plan-delete-rule ... | execute <op> | up <name> [recipe=..] [network=..] [publish=..] | down <name> | rollback <name> [snapshot]")
 
 
 if __name__ == "__main__":
