@@ -45,6 +45,7 @@ class Policy:
     publish_sources: list[str] = field(default_factory=list)     # networks a published service may be reachable from
     storage_roles: dict[str, str] = field(default_factory=dict)  # storage id -> fast | host | bulk
     disk_allowlist: set[str] = field(default_factory=set)        # disk serial numbers that may be formatted
+    capacity: dict = field(default_factory=lambda: {"minimum_free_storage_percent": 15, "minimum_free_memory_gb": 4})
     limits: dict = field(default_factory=lambda: {"max_vcpus_per_vm": 16, "max_memory_gb_per_vm": 32, "max_disk_gb_per_vm": 500})
 
     # ---------------------------------------------------------------- dispatch
@@ -216,7 +217,9 @@ def load_policy(raw: dict | None) -> Policy:
     lists = ("management_cidrs", "publish_sources")
     kw = {k: set(raw[k]) for k in sets if k in raw}
     kw |= {k: list(raw[k]) for k in lists if k in raw}
-    kw |= {k: dict(raw[k]) for k in ("storage_roles", "isolated_interfaces", "limits") if k in raw}
+    kw |= {k: dict(raw[k]) for k in ("storage_roles", "isolated_interfaces", "limits", "capacity") if k in raw}
+    if "capacity" in kw:
+        kw["capacity"] = {**Policy().capacity, **kw["capacity"]}
     if "managed_vmid_range" in raw:
         kw["managed_vmid_range"] = tuple(raw["managed_vmid_range"])
     if "pool" in raw:

@@ -17,6 +17,28 @@ paths:
 policy:
   protected_vmids: []        # e.g. the firewall VM: no autonomous or approvable mutation
   protected_bridges: []      # e.g. the management bridge
-  disposable_vmids: []       # VMs that may be started/stopped without approval
   storage_roles: {}          # storage id -> fast | host | bulk; bulk content types are refused elsewhere
   disk_allowlist: []         # disk serial numbers that may be formatted
+  managed_vmid_range: [1200, 1999]   # VMIDs the manager may create and own
+  pool: plm                          # resource pool every managed VM lives in
+  image_sources: [dl.rockylinux.org] # hosts images may be downloaded from
+  # Networks a managed VM may attach to, and which of them are isolated (the only place vulnerable workloads may go).
+  attachable_bridges: [vmbr10, vmbr20]
+  isolated_bridges: [vmbr20]
+  firewall_interfaces: [lan, opt1]            # OPNsense interfaces lab rules may use (never WAN)
+  isolated_interfaces: {opt1: 192.0.2.0/24}   # contained segment -> its CIDR: traffic may not leave except via an egress window
+  management_cidrs: [198.51.100.0/24]         # networks lab rules may never open access to
+  publish_sources: [198.51.100.0/24]          # who may reach a published service (e.g. the home LAN)
+  capacity: {minimum_free_storage_percent: 15, minimum_free_memory_gb: 4}
+  limits: {max_vcpus_per_vm: 16, max_memory_gb_per_vm: 32, max_disk_gb_per_vm: 500}
+proxmox_provisioning:               # a separate identity with write rights on the pool only
+  token_id_env: PLM_PROVISION_USER
+  token_secret_env: PLM_PROVISION_KEY
+vm_defaults:
+  ciuser: rocky
+  ssh_public_key_file: ~/.ssh/lab.pub
+  disk_storage: local-lvm
+  template: rocky-base-tpl           # built by `plm bake` from a seed cloud-init template
+networks:                            # logical lab networks; `isolated: true` = vulnerable workloads live here
+  home:    {bridge: vmbr0}           # DHCP from your LAN
+  targets: {bridge: vmbr20, interface: opt1, cidr: 192.0.2.0/24, gateway: 192.0.2.1, dns: 1.1.1.1, isolated: true}

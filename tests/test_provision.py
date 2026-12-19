@@ -128,3 +128,46 @@ def test_policy_edits_apply_to_a_running_server(monkeypatch, tmp_path):
     finally:
         open(policy.__file__, "w").write(src)
     assert runtime.approvals().policy.classify("shutdown_vm", {"vmid": 109, "pool": ""})[0] == "auto"
+
+
+def test_profiles_size_the_vm_and_capacity_refuses_when_full(ctx, monkeypatch):
+    monkeypatch.setattr(guest, "run", lambda *a, **k: {"exitcode": 0, "out": "", "err": ""})
+    seen = {}
+    real = vms.plan_clone
+    monkeypatch.setattr(vms, "plan_clone", lambda px, n, **k: (seen.update(k), real(px, n, **k))[1])
+    provision.stand_up(ctx, name="a", profile="security-tooling", network="targets", sleep=lambda s: None)
+    assert (seen["cores"], seen["memory_gb"], seen["disk_gb"]) == (8, 16, 100)
+    with pytest.raises(PreflightError, match="unknown profile"):
+        provision.stand_up(ctx, name="b", profile="huge", sleep=lambda s: None)
+
+
+def test_capacity_check_memory_and_storage():
+    class PX:
+        def resources(self, kind=None):
+            return [{"node": "n", "maxmem": 32 * 2**30}] if kind == "node" else [{"vmid": 1, "status": "running", "maxmem": 20 * 2**30}]
+        def storage(self, node): return [{"storage": "fast", "total": 1000 * 2**30, "avail": 200 * 2**30}]
+    cap = {"minimum_free_memory_gb": 4, "minimum_free_storage_percent": 15}
+    vms.capacity_check(PX(), "n", "fast", 4 * 1024, 20, cap)                       # 32 - 20 - 4 = 8 GB left, 18% storage left: fine
+    with pytest.raises(PreflightError, match="not enough memory"):
+        vms.capacity_check(PX(), "n", "fast", 10 * 1024, 20, cap)                  # would leave 2 GB
+    with pytest.raises(PreflightError, match="not enough space"):
+        vms.capacity_check(PX(), "n", "fast", 1024, 100, cap)                      # would leave 10%
+    vms.capacity_check(PX(), "n", "fast", 10 * 1024, 100, None)                    # no policy, no check
+
+
+def test_builds_are_serialised_across_sessions(tmp_path):
+    import fcntl
+    lock = tmp_path / "build.lock"
+    with provision.build_lock(lock):
+        t = iter(range(0, 100000, 700))
+        with pytest.raises(PreflightError, match="too long"):                      # a second session waits, then gives up clearly
+            with provision.build_lock(lock, timeout=1000, sleep=lambda s: None, clock=lambda: next(t)):
+                pass
+    with provision.build_lock(lock):                                               # and is free again afterwards
+        pass
+
+
+def test_server_carries_its_own_usage_guide():
+    from proxmox_lab_manager import mcp_server
+    assert "lab_status" in mcp_server.INSTRUCTIONS and "stand_up_vm" in mcp_server.INSTRUCTIONS
+    assert mcp_server.mcp.instructions == mcp_server.INSTRUCTIONS

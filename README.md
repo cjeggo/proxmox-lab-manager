@@ -49,6 +49,13 @@ uv run plm rollback <name> [snapshot]           # restore a managed VM to its cl
 uv run plm down <name>                          # delete a managed VM, its disks and its published port
 ```
 
+### How another session learns about all this
+The MCP server sends a usage guide to every client when it connects (the MCP `instructions` field), so any session or
+tool that registers the server knows to call `lab_status` first, which lists what is built, the profiles (`small-linux`,
+`standard-linux`, `security-tooling`, `disposable-target`), recipes and networks, and the remaining capacity. No
+dedicated session or skill is needed. Builds are serialised across sessions with a lock, and a capacity guard refuses a
+build that would leave the host short of memory or storage.
+
 ### Base template
 `plm bake` is the Packer-style step: it clones a seed cloud-init template onto a throwaway VM, configures it over SSH
 (guest agent unblocked for command execution, container runtime installed), proves command execution works through
@@ -73,7 +80,7 @@ See `CLAUDE.md` for the rules a session must follow.
 ## MCP tools
 Read-only discovery for both systems (nodes, VMs, containers, storage, disks, networks, templates, snapshots,
 tasks, interfaces, firewall rules and aliases, gateways, DHCP, routing, state drift), `propose_operation`, and the
-provisioning tools `list_recipes`, `stand_up_vm`, `vm_exec`, `rollback_vm` and `tear_down_vm`. There is no tool that
+provisioning tools `lab_status`, `stand_up_vm`, `vm_exec`, `power_vm`, `rollback_vm` and `tear_down_vm`. There is no tool that
 approves anything.
 See [docs/capability-map.md](docs/capability-map.md) for which API endpoints are verified.
 

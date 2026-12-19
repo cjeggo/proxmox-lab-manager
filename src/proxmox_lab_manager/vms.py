@@ -12,7 +12,31 @@ from .state import StateStore
 from .storage import PreflightError, ProxmoxWriter
 
 # generic starter profiles (spec section 11): cores, memory GB, disk GB
-PROFILES = {"small-linux": (2, 4, 32), "standard-linux": (4, 8, 64)}
+PROFILES = {"small-linux": (2, 4, 32), "standard-linux": (4, 8, 64), "security-tooling": (8, 16, 100), "disposable-target": (2, 4, 32)}
+PROFILE_INFO = {"small-linux": "general small server", "standard-linux": "general workload, a build host or a database",
+                "security-tooling": "heavy tooling: scanners, attacker workstations, build farms",
+                "disposable-target": "throwaway vulnerable or test target (intended for an isolated network)"}
+# (a Windows workstation profile needs a Windows image/ISO the manager does not have; add it with its own template)
+
+
+def capacity_check(px, node, storage, memory_mb, disk_gb, cap) -> None:
+    """Refuse a build that would leave the host short: memory promised to running VMs plus this one, and free space on
+    the VM's storage after this disk. Read-only; limits come from policy (`capacity:`)."""
+    if not cap:
+        return
+    n = next((r for r in px.resources("node") if r.get("node") == node), None)
+    if n and n.get("maxmem"):
+        promised = sum(r.get("maxmem", 0) for r in _vm_rows(px) if r.get("status") == "running") + memory_mb * 1024 * 1024
+        free_gb = (n["maxmem"] - promised) / 2**30
+        if free_gb < cap["minimum_free_memory_gb"]:
+            raise PreflightError(f"not enough memory: building this VM would leave {free_gb:.1f} GB unpromised "
+                                 f"(policy keeps {cap['minimum_free_memory_gb']} GB free). Stop something first.")
+    st = next((s for s in px.storage(node) if s["storage"] == storage), None)
+    if st and st.get("total"):
+        left = (st["avail"] - disk_gb * 2**30) / st["total"] * 100
+        if left < cap["minimum_free_storage_percent"]:
+            raise PreflightError(f"not enough space on '{storage}': {left:.0f}% would remain "
+                                 f"(policy keeps {cap['minimum_free_storage_percent']}% free)")
 
 
 def _vm_rows(px):  # VMs and templates, cluster-wide
@@ -70,7 +94,7 @@ def plan_template(px, node, *, vmid, name, image_volid, disk_storage, bridge, ci
 
 
 def plan_clone(px, node, *, template_vmid, vmid, name, pool, disk_gb, start=True, bridge=None, ip=None, gateway=None,
-               nameserver=None, vulnerable=False, vendor=None) -> dict:
+               nameserver=None, vulnerable=False, vendor=None, cores=None, memory_gb=None, capacity=None) -> dict:
     rows = {r["vmid"]: r for r in _vm_rows(px)}
     t = rows.get(template_vmid)
     if not t or not t.get("template"):
@@ -87,8 +111,10 @@ def plan_clone(px, node, *, template_vmid, vmid, name, pool, disk_gb, start=True
         raise PreflightError(f"bridge '{bridge}' does not exist")
     if bool(ip) != bool(gateway):
         raise PreflightError("a static address needs both ip (CIDR) and gateway")
-    cores, mem = int(cfg["cores"]), int(cfg["memory"])
-    return {"node": node, "template_vmid": template_vmid, "vmid": vmid, "name": name, "pool": pool,
+    t_cores, t_mem = int(cfg["cores"]), int(cfg["memory"])
+    cores, mem = cores or t_cores, memory_gb * 1024 if memory_gb else t_mem
+    capacity_check(px, node, storage, mem, disk_gb, capacity)
+    return {"node": node, "template_vmid": template_vmid, "template_cores": t_cores, "template_memory_mb": t_mem, "vmid": vmid, "name": name, "pool": pool,
             "storage": storage, "bridge": bridge, "cores": cores, "memory_mb": mem, "disk_gb": disk_gb, "start": start,
             "template_bridge": template_bridge, "ip": ip, "gateway": gateway, "nameserver": nameserver,
             "vulnerable": vulnerable, "vendor": vendor}
@@ -205,7 +231,8 @@ def execute_template(op_id, plan, store, writer, px, state: StateStore, audit):
 def execute_clone(op_id, plan, store, writer, px, state, audit, ip_timeout=300, sleep=time.sleep):
     rebuild = lambda: plan_clone(px, plan["node"], template_vmid=plan["template_vmid"], vmid=plan["vmid"], name=plan["name"],
                                  pool=plan["pool"], disk_gb=plan["disk_gb"], start=plan["start"], bridge=plan["bridge"],
-                                 ip=plan["ip"], gateway=plan["gateway"], nameserver=plan["nameserver"], vulnerable=plan["vulnerable"], vendor=plan["vendor"])
+                                 ip=plan["ip"], gateway=plan["gateway"], nameserver=plan["nameserver"], vulnerable=plan["vulnerable"], vendor=plan["vendor"],
+                                 cores=plan["cores"], memory_gb=plan["memory_mb"] // 1024)
     _guard(op_id, plan, store, rebuild)
     n, vmid = plan["node"], plan["vmid"]
     try:
@@ -223,6 +250,10 @@ def execute_clone(op_id, plan, store, writer, px, state, audit, ip_timeout=300, 
         if plan["ip"]:
             net["ipconfig0"] = f"ip={plan['ip']},gw={plan['gateway']}"
             net["nameserver"] = plan["nameserver"] or plan["gateway"]
+        if plan["cores"] != plan["template_cores"]:
+            net["cores"] = plan["cores"]
+        if plan["memory_mb"] != plan["template_memory_mb"]:
+            net["memory"] = plan["memory_mb"]
         if plan["vendor"]:
             net["cicustom"] = f"vendor={plan['vendor']}"
         if net:

@@ -2,10 +2,12 @@
 once -> audit), never bypasses them. Everything here is auto-tier by policy; if any step is not, it stops and says so.
 
 clone onto the right network -> (egress window -> run recipe -> close window) -> smoke test -> publish -> clean snapshot"""
+import fcntl
 import ipaddress
 import socket
 import time
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +43,8 @@ class Ctx:
     mgmt_check: object
     publish_sources: list
     settle: object = lambda: time.sleep(3)
+    capacity: dict | None = None
+    lock_path: Path | None = None   # one build at a time across sessions (VMID allocation is not race-free otherwise)
     vendor: str | None = None   # cloud-init vendor snippet, e.g. <storage>:snippets/plm-vendor.yaml
 
 
@@ -116,11 +120,41 @@ def tcp_http_check(host, port, tries=10, sleep=time.sleep) -> str:
     raise RuntimeError(f"published service not reachable at {host}:{port}: {err}")
 
 
-def stand_up(ctx: Ctx, *, name, recipe=None, network=None, vulnerable=None, publish=None, disk_gb=None,
-             script=None, smoke=None, needs_internet=None, sleep=time.sleep) -> dict:
+@contextmanager
+def build_lock(path, timeout=1800, sleep=time.sleep, clock=time.monotonic):
+    """Serialise builds across every session on this machine (the brief's single-writer model)."""
+    if path is None:
+        yield; return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        deadline = clock() + timeout
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if clock() > deadline:
+                    raise PreflightError("another build has held the lab for too long; try again shortly") from None
+                sleep(5)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def stand_up(ctx: Ctx, **kw) -> dict:
+    with build_lock(ctx.lock_path):
+        return _stand_up(ctx, **kw)
+
+
+def _stand_up(ctx: Ctx, *, name, recipe=None, network=None, vulnerable=None, publish=None, disk_gb=None, profile=None,
+              script=None, smoke=None, needs_internet=None, sleep=time.sleep) -> dict:
     r = RECIPES.get(recipe, {}) if recipe else {}
     if recipe and not r:
         raise PreflightError(f"unknown recipe '{recipe}' (known: {sorted(RECIPES)})")
+    profile = profile or r.get("profile") or ("disposable-target" if (vulnerable or r.get("vulnerable")) else "small-linux")
+    if profile not in vms.PROFILES:
+        raise PreflightError(f"unknown profile '{profile}' (known: {sorted(vms.PROFILES)})")
+    p_cores, p_mem, p_disk = vms.PROFILES[profile]
     network = network or r.get("network", "home")
     vulnerable = r.get("vulnerable", False) if vulnerable is None else vulnerable
     publish = r.get("publish") if publish is None else publish
@@ -130,12 +164,13 @@ def stand_up(ctx: Ctx, *, name, recipe=None, network=None, vulnerable=None, publ
     if network not in ctx.networks:
         raise PreflightError(f"unknown network '{network}' (known: {sorted(ctx.networks)})")
     net = ctx.networks[network]
-    out = {"name": name, "network": network, "steps": []}
+    out = {"name": name, "network": network, "profile": profile, "steps": []}
 
     vmid = vms.next_vmid(ctx.px, ctx.vmid_range)
     ip = _alloc_ip(ctx, net) if net.get("cidr") else None
     plan = vms.plan_clone(ctx.px, ctx.node, template_vmid=ctx.template_vmid, vmid=vmid, name=name, pool=ctx.pool,
-                          disk_gb=disk_gb or 32, bridge=net["bridge"], vulnerable=vulnerable, vendor=ctx.vendor,
+                          disk_gb=disk_gb or p_disk, bridge=net["bridge"], vulnerable=vulnerable, vendor=ctx.vendor,
+                          cores=p_cores, memory_gb=p_mem, capacity=ctx.capacity,
                           ip=f"{ip}/{ipaddress.ip_network(net['cidr']).prefixlen}" if ip else None, gateway=net.get("gateway"),
                           nameserver=net.get("dns"))
     oid = _auto(vms.propose_clone(ctx.store, plan), f"VM '{name}'")
@@ -221,5 +256,27 @@ def build_ctx(template_name: str | None = None) -> Ctx:
     return Ctx(node=node_name(px), px=px, pw=ProxmoxWriter(config.load_provisioning()), op=oc, ow=firewall.OPNsenseWriter(cfg.opnsense),
                store=store, state=runtime.state(), audit=runtime.audit(), backups=runtime.DATA / "backups",
                networks=raw.get("networks", {}), pool=pol.pool, vmid_range=pol.managed_vmid_range, template_vmid=cands[0]["vmid"],
-               mgmt_check=lambda: bool(px.version()) and bool(oc.system_status()), publish_sources=list(pol.publish_sources),
+               mgmt_check=lambda: bool(px.version()) and bool(oc.system_status()), publish_sources=list(pol.publish_sources), capacity=pol.capacity, lock_path=runtime.DATA / "build.lock",
                vendor=raw.get("vm_defaults", {}).get("vendor_snippet"))
+
+
+def overview(ctx: Ctx) -> dict:
+    """What a session needs to know before building: what exists, what can be built, and how much room is left."""
+    live = {r["vmid"]: r for r in ctx.px.resources("vm")}
+    node = next((r for r in ctx.px.resources("node") if r.get("node") == ctx.node), {})
+    promised = sum(r.get("maxmem", 0) for r in live.values() if r.get("status") == "running")
+    st = next((s for s in ctx.px.storage(ctx.node) if s["storage"] == vms_storage(ctx)), {})
+    mine = {k: {"vmid": v["vmid"], "status": live.get(v["vmid"], {}).get("status", "missing"), "network": v.get("network"), "ip": v.get("ip")}
+            for k, v in ctx.state.load()["resources"].items() if v.get("type") == "vm"}
+    return {"managed_vms": mine,
+            "headroom": {"unpromised_memory_gb": round((node.get("maxmem", 0) - promised) / 2**30, 1),
+                         "vm_storage_free_percent": round(st.get("avail", 0) / st["total"] * 100) if st.get("total") else None,
+                         "policy_keeps_free": ctx.capacity},
+            "profiles": {k: {"vcpus": v[0], "memory_gb": v[1], "disk_gb": v[2], "for": vms.PROFILE_INFO[k]} for k, v in vms.PROFILES.items()},
+            "recipes": {k: {x: v.get(x) for x in ("network", "publish", "vulnerable")} for k, v in RECIPES.items()},
+            "networks": {k: {"isolated": bool(v.get("isolated")), "cidr": v.get("cidr", "dhcp")} for k, v in ctx.networks.items()}}
+
+
+def vms_storage(ctx) -> str:
+    cfg = ctx.px.vm_config(ctx.node, ctx.template_vmid)
+    return cfg["scsi0"].split(":")[0]

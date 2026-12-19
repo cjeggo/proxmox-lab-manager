@@ -85,7 +85,7 @@ def main(argv=None):
         px = ProxmoxClient(config.load().proxmox)
         pol = runtime.approvals().policy
         plan = vms.plan_clone(px, node_name(px), template_vmid=int(a[1]), vmid=vms.next_vmid(px, pol.managed_vmid_range),
-                              name=a[2], pool=pol.pool, disk_gb=int(a[3]) if len(a) == 4 else vms.PROFILES["small-linux"][2])
+                              name=a[2], pool=pol.pool, disk_gb=int(a[3]) if len(a) == 4 else vms.PROFILES["small-linux"][2], capacity=pol.capacity)
         _show(vms.propose_clone(s, plan), plan)
     elif a[:1] == ["plan-delete"] and len(a) == 2:  # plm plan-delete <vmid>
         px = ProxmoxClient(config.load().proxmox)
@@ -107,7 +107,7 @@ def main(argv=None):
         from . import provision
         kv = dict(x.split("=", 1) for x in a[2:])
         print(json.dumps(provision.stand_up(provision.build_ctx(), name=a[1], recipe=kv.get("recipe"), network=kv.get("network"),
-              publish=int(kv["publish"]) if "publish" in kv else None, disk_gb=int(kv["disk"]) if "disk" in kv else None), indent=2))
+              publish=int(kv["publish"]) if "publish" in kv else None, profile=kv.get("profile"), disk_gb=int(kv["disk"]) if "disk" in kv else None), indent=2))
     elif a[:1] == ["power"] and len(a) == 3 and a[2] in ("start", "shutdown"):  # plm power <vmid> start|shutdown
         px = ProxmoxClient(config.load().proxmox)
         plan = vms.plan_power(px, node_name(px), int(a[1]), a[2])

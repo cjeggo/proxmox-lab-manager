@@ -13,7 +13,25 @@ from .opnsense import OPNsenseClient
 from .proxmox import ProxmoxClient
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # request URLs can reveal private hosts
-mcp = MCPServer("proxmox-lab-manager")
+INSTRUCTIONS = """Manages a Proxmox + OPNsense home lab under a policy engine. You never need approval for normal work.
+
+START with `lab_status`: it lists what is already built (managed_vms), the profiles/recipes/networks you can use, and the
+remaining capacity. Do not guess VMIDs or IPs; names come from `managed_vms`.
+
+BUILD with `stand_up_vm(name, profile, recipe, network, publish)`: one call clones, configures, runs the recipe, smoke-tests,
+optionally publishes one port to the LAN, and snapshots 'clean-build'. It takes minutes and serialises with other sessions.
+- profile sizes the VM (small-linux, standard-linux, security-tooling, disposable-target). A recipe is a ready-made workload
+  (e.g. juice-shop). Without a recipe you get a plain Rocky Linux VM with the guest agent.
+- Vulnerable workloads can only go on an isolated network; the manager enforces that and closes internet access afterwards.
+- Run commands inside a managed VM with `vm_exec` (guest agent, no SSH). Undo a bad change with `rollback_vm`, remove with
+  `tear_down_vm`. You can only change VMs the manager built.
+- `power_vm` starts or gracefully shuts down any VM except the firewall (VMs and IDs: `list_vms`).
+
+NEVER try to change the firewall VM, the management network, WAN or the default route; policy refuses and so should you.
+If a call is refused, read the reason: it names the guardrail. Do not retry with a workaround; tell the user.
+If a tool fails the message is the real cause; "not set"/"No route to host" usually means the session was launched outside a
+normal terminal (missing credentials or macOS Local Network permission)."""
+mcp = MCPServer("proxmox-lab-manager", instructions=INSTRUCTIONS)
 _EXPECTED = (RuntimeError, PermissionError, ValueError, KeyError, TimeoutError, OSError, httpx.HTTPError)
 _tool = mcp.tool
 
@@ -188,21 +206,20 @@ def propose_operation(action: str, target: dict, plan: dict) -> dict:
 
 
 @mcp.tool()
-def list_recipes() -> dict:
-    """What `stand_up_vm` can build: named recipes and the lab networks (isolated ones are for vulnerable workloads)."""
+def lab_status() -> dict:
+    """Start here. What is already built (managed VMs, status, IPs), the profiles, recipes and networks you can use, and
+    the remaining memory/storage headroom the policy will allow."""
     from . import provision
-    nets = runtime.raw_config().get("networks", {})
-    return {"recipes": {k: {x: v[x] for x in ("network", "publish", "vulnerable")} for k, v in provision.RECIPES.items()},
-            "networks": {k: {"isolated": bool(v.get("isolated")), "cidr": v.get("cidr", "dhcp")} for k, v in nets.items()}}
+    return provision.overview(provision.build_ctx())
 
 
 @mcp.tool()
-def stand_up_vm(name: str, recipe: str = "", network: str = "", publish: int = 0, disk_gb: int = 0) -> dict:
+def stand_up_vm(name: str, profile: str = "", recipe: str = "", network: str = "", publish: int = 0, disk_gb: int = 0) -> dict:
     """Build a managed VM end to end and smoke-test it: clone onto the network, run the recipe inside it, prove it
     works, publish one port to the LAN if asked, take a 'clean-build' snapshot. No approval needed for anything inside
     the guardrails; if a step is not allowed this fails and says why. Takes minutes."""
     from . import provision
-    return provision.stand_up(provision.build_ctx(), name=name, recipe=recipe or None, network=network or None,
+    return provision.stand_up(provision.build_ctx(), name=name, profile=profile or None, recipe=recipe or None, network=network or None,
                               publish=publish or None, disk_gb=disk_gb or None)
 
 
