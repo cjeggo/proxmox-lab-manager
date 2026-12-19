@@ -20,7 +20,8 @@ It is model-independent: the policy, approval and state logic live in plain Pyth
 | Disk and directory-storage provisioning, storage content types | working |
 | VM images, cloud-init templates, clones, delete (managed pool only) | working |
 | OPNsense aliases and firewall rules (backup, apply, verify, self-undo) | working |
-| Snapshots, DHCP/NAT, MCP provisioning tools, smoke tests | in progress |
+| Snapshots, guest-agent exec, port-forward publishing, `plm up` recipes, MCP provisioning tools | built; live validation in progress |
+| DHCP/DNS, NAT outbound, VLANs, routing changes | not built |
 
 ## Requirements
 Python 3.13+, [uv](https://docs.astral.sh/uv/), a Proxmox VE API token, and OPNsense API credentials.
@@ -41,7 +42,20 @@ uv run plm-discover            # read-only discovery; writes a private report ou
 uv run proxmox-lab-manager     # MCP server on stdio (register it with your MCP client)
 uv run plm pending             # operations awaiting human approval
 uv run plm approve <op-id>     # human approval of an exact plan (type the hash prefix to confirm)
+uv run plm up <name> recipe=juice-shop          # build, provision, smoke-test and publish a VM end to end
+uv run plm up <name> network=<lab-network>      # plain VM on a lab network (static address, guest agent)
+uv run plm rollback <name> [snapshot]           # restore a managed VM to its clean build
+uv run plm down <name>                          # delete a managed VM, its disks and its published port
 ```
+
+### Provisioning model
+`plm up` clones a cloud-init template onto a configured lab network with a static address, optionally opens a
+**narrow, temporary egress window** (web and DNS only, one VM, never private ranges) so a recipe can install software
+from the internet, runs the recipe inside the guest through the QEMU guest agent, closes the window, **smoke-tests**
+the result, optionally publishes one port from the LAN through a port forward, and takes a `clean-build` snapshot to
+roll back to. Recipes are plain shell scripts in `recipes/`. Networks, bridges and which segment is *isolated* come
+from the private config (`networks:` plus the `policy:` block); vulnerable workloads can only ever attach to isolated
+bridges, and an isolated segment's traffic cannot leave it except through that window.
 
 ## Using it from Claude Code
 A project-scoped `.mcp.json` registers the server for sessions started in this directory. To use it from anywhere,
@@ -51,7 +65,9 @@ See `CLAUDE.md` for the rules a session must follow.
 
 ## MCP tools
 Read-only discovery for both systems (nodes, VMs, containers, storage, disks, networks, templates, snapshots,
-tasks, interfaces, firewall rules and aliases, gateways, DHCP, routing, state drift) plus `propose_operation`.
+tasks, interfaces, firewall rules and aliases, gateways, DHCP, routing, state drift), `propose_operation`, and the
+provisioning tools `list_recipes`, `stand_up_vm`, `vm_exec`, `rollback_vm` and `tear_down_vm`. There is no tool that
+approves anything.
 See [docs/capability-map.md](docs/capability-map.md) for which API endpoints are verified.
 
 ## Safety checks

@@ -45,11 +45,13 @@ uv run plm pending | show <op>           # operations awaiting approval
 uv run plm approve <op> --confirm <h8>   # records the user's approval (see rule 5)
 uv run plm plan-storage / plan-content ...   # build a plan + proposal (read-only preflight)
 uv run plm execute-storage / execute-content <op>   # run an approved plan
+uv run plm up <name> [recipe=..] [network=..] [publish=..]   # stand up + smoke-test a managed VM (also MCP stand_up_vm)
+uv run plm down <name> | rollback <name> [snapshot]
 ```
 Run `plm approve` as a plain command (not buried in a script) so the permission prompt in `.claude/settings.json`
 is visible to the user. `plm execute*` is safe to run unprompted: the engine refuses anything not authorised.
 
 ## Layout
 `src/proxmox_lab_manager/`: `proxmox.py`/`opnsense.py` (read-only clients), `storage.py` (the only Proxmox write
-path, `ProxmoxWriter`), `policy.py`, `approval.py`, `state.py`, `audit.py`, `mcp_server.py`, `cli.py`.
+path, `ProxmoxWriter`), `provision.py` (stand_up/tear_down/rollback orchestration), `guest.py`, `firewall.py`, `vms.py`, `policy.py`, `approval.py`, `state.py`, `audit.py`, `mcp_server.py`, `cli.py`.
 Add a test for every new write path, including the case where it must refuse.

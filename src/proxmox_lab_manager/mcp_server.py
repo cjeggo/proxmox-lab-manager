@@ -1,4 +1,5 @@
-"""MCP server skeleton. Phase 1: read-only discovery tools only. Write tools arrive behind the policy engine."""
+"""MCP server: read-only discovery tools, plus provisioning for managed VMs (every step still goes through policy,
+the exact-plan engine and the audit log). There is deliberately no tool that approves anything."""
 import logging
 
 from mcp.server.mcpserver import MCPServer
@@ -157,6 +158,51 @@ def propose_operation(action: str, target: dict, plan: dict) -> dict:
     This tool can never approve or execute anything."""
     op = runtime.approvals().propose(action, target, plan)
     return {k: op[k] for k in ("op_id", "status", "level", "reason", "plan_hash")}
+
+
+@mcp.tool()
+def list_recipes() -> dict:
+    """What `stand_up_vm` can build: named recipes and the lab networks (isolated ones are for vulnerable workloads)."""
+    from . import provision
+    nets = runtime.raw_config().get("networks", {})
+    return {"recipes": {k: {x: v[x] for x in ("network", "publish", "vulnerable")} for k, v in provision.RECIPES.items()},
+            "networks": {k: {"isolated": bool(v.get("isolated")), "cidr": v.get("cidr", "dhcp")} for k, v in nets.items()}}
+
+
+@mcp.tool()
+def stand_up_vm(name: str, recipe: str = "", network: str = "", publish: int = 0, disk_gb: int = 0) -> dict:
+    """Build a managed VM end to end and smoke-test it: clone onto the network, run the recipe inside it, prove it
+    works, publish one port to the LAN if asked, take a 'clean-build' snapshot. No approval needed for anything inside
+    the guardrails; if a step is not allowed this fails and says why. Takes minutes."""
+    from . import provision
+    return provision.stand_up(provision.build_ctx(), name=name, recipe=recipe or None, network=network or None,
+                              publish=publish or None, disk_gb=disk_gb or None)
+
+
+@mcp.tool()
+def vm_exec(name: str, script: str, timeout_s: int = 600) -> dict:
+    """Run a shell script as root inside a manager-owned VM (via the guest agent). Returns exit code, stdout, stderr."""
+    from . import guest, provision
+    ctx = provision.build_ctx()
+    res = ctx.state.load()["resources"].get(name)
+    if not res or res.get("type") != "vm" or ctx.store.policy.classify("vm_exec", {"vmid": res["vmid"], "pool": ctx.pool})[0] != "auto":
+        return {"error": f"'{name}' is not a manager-owned VM"}
+    ctx.audit.record(event="vm_exec", vm=name, vmid=res["vmid"], script_sha=__import__("hashlib").sha256(script.encode()).hexdigest())
+    return guest.run(ctx.pw, ctx.node, res["vmid"], script, timeout=timeout_s)
+
+
+@mcp.tool()
+def rollback_vm(name: str, snapshot: str = "clean-build") -> dict:
+    """Restore a manager-owned VM to a snapshot (default: the clean build taken by stand_up_vm)."""
+    from . import provision
+    return provision.rollback(provision.build_ctx(), name, snapshot)
+
+
+@mcp.tool()
+def tear_down_vm(name: str) -> dict:
+    """Delete a manager-owned VM, its disks and anything published for it."""
+    from . import provision
+    return provision.tear_down(provision.build_ctx(), name)
 
 
 def main():
