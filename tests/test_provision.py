@@ -114,3 +114,17 @@ def test_partially_opened_window_is_still_closed(ctx, monkeypatch):
     with pytest.raises(PreflightError):
         provision.stand_up(ctx, name="juice", recipe="juice-shop", sleep=lambda s: None)
     assert calls == [("open", "egress juice dns"), ("close", "egress juice dns")]
+
+
+def test_policy_edits_apply_to_a_running_server(monkeypatch, tmp_path):
+    from proxmox_lab_manager import policy, runtime
+    monkeypatch.setattr(runtime, "DATA", tmp_path)
+    monkeypatch.setattr(runtime, "raw_config", lambda: {"policy": {"protected_vmids": [106]}})
+    assert runtime.approvals().policy.classify("shutdown_vm", {"vmid": 109, "pool": ""})[0] == "auto"
+    src = open(policy.__file__).read()
+    try:                                                    # simulate editing the rule while the server is running
+        open(policy.__file__, "w").write(src.replace('if action in ("start_vm", "shutdown_vm") and not self.managed(t):', 'if action in ("start_vm",) and not self.managed(t):'))
+        assert runtime.approvals().policy.classify("shutdown_vm", {"vmid": 109, "pool": ""})[0] == "approval"
+    finally:
+        open(policy.__file__, "w").write(src)
+    assert runtime.approvals().policy.classify("shutdown_vm", {"vmid": 109, "pool": ""})[0] == "auto"

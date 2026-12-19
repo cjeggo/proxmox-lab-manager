@@ -1,4 +1,5 @@
 """Shared wiring for private runtime paths, policy, audit, state and approvals."""
+import importlib
 import os
 from pathlib import Path
 
@@ -7,7 +8,7 @@ import yaml
 from .approval import ApprovalStore
 from .audit import AuditLog
 from .config import DEFAULT_CONFIG
-from .policy import load_policy
+from . import policy as _policy
 from .state import StateStore
 
 DATA = Path(os.environ.get("PLM_DATA", "~/.local/share/proxmox-lab-manager")).expanduser()
@@ -22,4 +23,7 @@ def state() -> StateStore: return StateStore(DATA / "state.json")
 
 
 def approvals() -> ApprovalStore:
-    return ApprovalStore(DATA / "operations", load_policy(raw_config().get("policy")), audit())
+    # Re-read policy.py and the config on every call: a long-lived MCP server then enforces edits immediately,
+    # instead of the rules that were current when it started (policy is pure: no state is lost by reloading).
+    importlib.reload(_policy)
+    return ApprovalStore(DATA / "operations", _policy.load_policy(raw_config().get("policy")), audit())
