@@ -1,15 +1,58 @@
 # proxmox-lab-manager
 
-Policy-controlled MCP server for managing a Proxmox VE + OPNsense home lab with AI agents.
-Model-independent. API-only (no SSH). Phase 1: read-only discovery.
+A policy-controlled [MCP](https://modelcontextprotocol.io) server that lets an AI agent discover and manage a
+Proxmox VE + OPNsense home lab, without trusting the agent with unchecked access.
+
+It is model-independent: the policy, approval and state logic live in plain Python, outside any AI model.
+
+## Principles
+- **API only.** No SSH, no browser automation, no root credentials. TLS verification is never disabled.
+- **Proxmox and OPNsense stay authoritative.** The manager keeps a small JSON state file (ownership, intent) and detects drift against live systems.
+- **Fail closed.** Every action is classified `auto`, `approval` or `prohibited`; unknown actions are prohibited. Protected VMs, bridges and disks are configurable.
+- **Plan, approve, execute.** Sensitive operations produce a plan with an immutable hash. Only the exact approved plan runs, once. The MCP server exposes `propose_operation` but has no tool that approves or executes anything.
+- **Public code, private runtime.** Config, secrets, state, audit logs and discovery reports live outside the repository.
+
+## Status
+| Area | State |
+|---|---|
+| Read-only Proxmox and OPNsense clients, discovery, MCP tools | working |
+| State store, audit log, policy engine, approval engine | working |
+| Guarded disk and directory-storage provisioning (Proxmox) | working |
+| VM provisioning, OPNsense write operations | planned |
+
+## Requirements
+Python 3.13+, [uv](https://docs.astral.sh/uv/), a Proxmox VE API token, and OPNsense API credentials.
 
 ## Setup
-1. `uv sync`
-2. `mkdir -p ~/.config/proxmox-lab-manager && cp config.example.yaml ~/.config/proxmox-lab-manager/config.yaml` and edit.
-3. Export the credential env vars named in your config.
-4. Pin your Proxmox node certificate (or CA) in `ca_file`; TLS verification is never disabled.
-5. `uv run plm-discover` writes a private report outside this repo. `uv run proxmox-lab-manager` starts the MCP server (stdio).
+```
+uv sync
+mkdir -p ~/.config/proxmox-lab-manager
+cp config.example.yaml ~/.config/proxmox-lab-manager/config.yaml   # edit; never commit it
+```
+- Export the credential environment variables named in your config (or load them from your keychain).
+- Set `proxmox.ca_file` to your node's certificate or CA. Proxmox's default certificate is self-signed, so pin it rather than disabling verification.
+- Start with **read-only** credentials (the `PVEAuditor` role on Proxmox). Add a separate, narrowly scoped identity for writes only when you need it.
 
-## Safety
-Private config, state, audit logs and discovery reports live under `~/.config` and `~/.local/share`, never in this repo.
-`pre-commit install` enables gitleaks and `scripts/check_repo_safety.py`.
+## Usage
+```
+uv run plm-discover            # read-only discovery; writes a private report outside the repo
+uv run proxmox-lab-manager     # MCP server on stdio (register it with your MCP client)
+uv run plm pending             # operations awaiting human approval
+uv run plm approve <op-id>     # human approval of an exact plan (type the hash prefix to confirm)
+```
+
+## MCP tools
+Read-only discovery for both systems (nodes, VMs, containers, storage, disks, networks, templates, snapshots,
+tasks, interfaces, firewall rules and aliases, gateways, DHCP, routing, state drift) plus `propose_operation`.
+See [docs/capability-map.md](docs/capability-map.md) for which API endpoints are verified.
+
+## Safety checks
+```
+uv run pytest
+uv run pre-commit install      # gitleaks + scripts/check_repo_safety.py
+```
+`scripts/check_repo_safety.py` rejects private-looking files, private IP addresses and secret-like strings in tracked
+files. If a secret is ever committed, rotate it and rewrite history; deleting the file is not enough.
+
+## License
+Apache-2.0

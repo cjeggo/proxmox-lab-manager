@@ -15,10 +15,13 @@ def main(argv=None):
             print(o["op_id"], o["action"], o["plan_hash"][:12])
     elif a[:1] == ["show"] and len(a) == 2:
         print(json.dumps(json.loads(s._p(a[1]).read_text()), indent=2))
-    elif a[:1] == ["approve"] and len(a) == 2:
+    elif a[:1] == ["approve"] and len(a) in (2, 4):
+        # `approve <op>` prompts interactively; `approve <op> --confirm <hash8>` is for when the human
+        # has reviewed the plan elsewhere (e.g. in chat) and the hash prefix is relayed verbatim.
         op = json.loads(s._p(a[1]).read_text())
         print(json.dumps(op["plan"], indent=2), f"\naction={op['action']} hash={op['plan_hash']}")
-        if input("Type the first 8 chars of the hash to approve: ").strip() != op["plan_hash"][:8]:
+        typed = a[3] if len(a) == 4 and a[2] == "--confirm" else input("Type the first 8 chars of the hash to approve: ").strip()
+        if typed != op["plan_hash"][:8]:
             sys.exit("not approved")
         s.approve(a[1], getpass.getuser())
         print("approved")
@@ -35,7 +38,7 @@ def main(argv=None):
                              ProxmoxClient(cfg.proxmox), runtime.state(), runtime.audit())
         print("storage active:", st["storage"], st["total"])
     else:
-        sys.exit("usage: plm pending | show <op> | approve <op> | plan-storage <by-id> <name> | execute-storage <op>")
+        sys.exit("usage: plm pending | show <op> | approve <op> [--confirm <hash8>] | plan-storage <by-id> <name> | execute-storage <op>")
 
 
 if __name__ == "__main__":
