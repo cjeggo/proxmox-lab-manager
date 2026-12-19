@@ -112,10 +112,10 @@ def main(argv=None):
         px = ProxmoxClient(config.load().proxmox)
         plan = vms.plan_power(px, node_name(px), int(a[1]), a[2])
         _show(vms.propose_power(s, plan), plan)
-    elif a[:1] == ["bake"]:  # plm bake [name=rocky10-base-tpl]
+    elif a[:1] == ["bake"]:  # plm bake [name=rocky10-base-tpl] [seed=rocky10-cloudinit-tpl]
         from . import bake, provision
         kv = dict(x.split("=", 1) for x in a[1:])
-        d = runtime.raw_config()["vm_defaults"]; ctx = provision.build_ctx()
+        d = runtime.raw_config()["vm_defaults"]; ctx = provision.build_ctx(kv.get("seed", "rocky10-cloudinit-tpl"))
         rd = Path(provision.RECIPES_DIR)
         print(json.dumps(bake.bake(ctx, name=kv.get("name", "rocky10-base-tpl"), user=d["ciuser"],
               key=str(Path(d["ssh_public_key_file"]).expanduser().with_suffix("")), seed_script=(rd / "bake-base.sh").read_text(),

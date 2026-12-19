@@ -13,7 +13,8 @@ real IPs, hostnames, serials, tokens, certificates, state, audit logs or discove
 - `docs/capability-map.md` lists which API endpoints are verified.
 
 ## Non-negotiable rules
-1. No SSH, no browser automation, no root credentials. Never disable TLS verification (pin the cert via `ca_file`).
+1. No SSH to the hypervisor or firewall, no browser automation, no root credentials. (The one exception: `plm bake` SSHes to a
+   throwaway build VM it just created, to bake the base template. Everything else inside guests goes through the guest agent.) Never disable TLS verification (pin the cert via `ca_file`).
 2. Native APIs only. Report unsupported operations instead of working around them.
 3. Read before write. Discovery is read-only; the default Proxmox token is `PVEAuditor`.
 4. **Every write goes plan -> execute that exact plan, once, with an audit record.** Policy decides the tier by
@@ -47,6 +48,7 @@ uv run plm plan-storage / plan-content ...   # build a plan + proposal (read-onl
 uv run plm execute-storage / execute-content <op>   # run an approved plan
 uv run plm up <name> [recipe=..] [network=..] [publish=..]   # stand up + smoke-test a managed VM (also MCP stand_up_vm)
 uv run plm down <name> | rollback <name> [snapshot]
+uv run plm bake [name=..] [seed=..]    # rebuild the base template (guest-exec unblocked, podman baked) from the seed
 ```
 Run `plm approve` as a plain command (not buried in a script) so the permission prompt in `.claude/settings.json`
 is visible to the user. `plm execute*` is safe to run unprompted: the engine refuses anything not authorised.

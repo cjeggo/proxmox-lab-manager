@@ -134,7 +134,7 @@ def test_guest_run_waits_for_exit_and_times_out():
         def agent_exec_status(self, n, v, pid): return next(self.states)
     w = W([{"exited": 0}, {"exited": 1, "exitcode": 3, "out-data": "hi"}])
     assert guest.run(w, "n", 1, "echo hi", sleep=lambda s: None) == {"exitcode": 3, "out": "hi", "err": ""}
-    assert w.sent == (["/bin/sh", "-s"], "echo hi")
+    assert w.sent[0] == ["/bin/sh", "-s"] and w.sent[1].startswith("export PATH=") and w.sent[1].endswith("echo hi")
     t = iter(range(0, 10_000, 400))
     with pytest.raises(TimeoutError):
         guest.run(W([{"exited": 0}] * 50), "n", 1, "sleep 99", timeout=1000, sleep=lambda s: None, clock=lambda: next(t))

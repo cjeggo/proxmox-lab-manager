@@ -44,9 +44,16 @@ uv run plm pending             # operations awaiting human approval
 uv run plm approve <op-id>     # human approval of an exact plan (type the hash prefix to confirm)
 uv run plm up <name> recipe=juice-shop          # build, provision, smoke-test and publish a VM end to end
 uv run plm up <name> network=<lab-network>      # plain VM on a lab network (static address, guest agent)
+uv run plm bake                                 # (re)build the base template the VMs clone from
 uv run plm rollback <name> [snapshot]           # restore a managed VM to its clean build
 uv run plm down <name>                          # delete a managed VM, its disks and its published port
 ```
+
+### Base template
+`plm bake` is the Packer-style step: it clones a seed cloud-init template onto a throwaway VM, configures it over SSH
+(guest agent unblocked for command execution, container runtime installed), proves command execution works through
+the agent, seals it (fresh machine-id and host keys) and converts it to the template everything else clones. A failed
+bake deletes its build VM.
 
 ### Provisioning model
 `plm up` clones a cloud-init template onto a configured lab network with a static address, optionally opens a

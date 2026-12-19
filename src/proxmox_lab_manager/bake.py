@@ -40,7 +40,7 @@ def bake(ctx, *, name, user, key, seed_script, seal_script, runner=subprocess.ru
         res = vms.execute_clone(oid, plan, ctx.store, ctx.pw, ctx.px, ctx.state, ctx.audit, sleep=sleep)
         ip = next(i for i in res["ips"] if "." in i)
         _ssh(user, key, ip, seed_script, runner, sleep=sleep)
-        probe = guest.run(ctx.pw, ctx.node, vmid, "echo plm-exec-ok", timeout=60, sleep=sleep)
+        probe = guest.run(ctx.pw, ctx.node, vmid, "echo plm-exec-ok; dnf --version >/dev/null && podman --version >/dev/null", timeout=60, sleep=sleep)
         if probe["exitcode"] != 0 or "plm-exec-ok" not in probe["out"]:
             raise RuntimeError(f"guest-exec still unavailable after baking: {probe}")
         _ssh(user, key, ip, seal_script, runner, sleep=sleep)

@@ -87,7 +87,9 @@ def egress_window(ctx, name, ip, net, opened):
     _ensure_alias(ctx, "plm_private_nets", "network", "\n".join(PRIVATE_NETS))
     _ensure_alias(ctx, "plm_web_ports", "port", "80\n443")
     base = dict(interface=net["interface"], action="pass", source=ip, enabled=True)
-    opened.append(_rule(ctx, **base, protocol="TCP/UDP", destination=net["gateway"], destination_port="53", description=f"egress {name} dns"))
+    # DNS goes to a public resolver (net['dns']), never to private space: the firewall's own resolver is not relied on
+    opened.append(_rule(ctx, **base, protocol="TCP/UDP", destination="plm_private_nets", destination_not=True, window=True,
+                        destination_port="53", description=f"egress {name} dns"))
     opened.append(_rule(ctx, **base, protocol="TCP", destination="plm_private_nets", destination_not=True, window=True,
                         destination_port="plm_web_ports", description=f"egress {name} web"))
 
@@ -134,7 +136,8 @@ def stand_up(ctx: Ctx, *, name, recipe=None, network=None, vulnerable=None, publ
     ip = _alloc_ip(ctx, net) if net.get("cidr") else None
     plan = vms.plan_clone(ctx.px, ctx.node, template_vmid=ctx.template_vmid, vmid=vmid, name=name, pool=ctx.pool,
                           disk_gb=disk_gb or 32, bridge=net["bridge"], vulnerable=vulnerable, vendor=ctx.vendor,
-                          ip=f"{ip}/{ipaddress.ip_network(net['cidr']).prefixlen}" if ip else None, gateway=net.get("gateway"))
+                          ip=f"{ip}/{ipaddress.ip_network(net['cidr']).prefixlen}" if ip else None, gateway=net.get("gateway"),
+                          nameserver=net.get("dns"))
     oid = _auto(vms.propose_clone(ctx.store, plan), f"VM '{name}'")
     res = vms.execute_clone(oid, plan, ctx.store, ctx.pw, ctx.px, ctx.state, ctx.audit, sleep=sleep)
     out |= {"vmid": vmid, "ip": ip or (res["ips"] or [None])[0], "steps": ["cloned and booted"]}
@@ -176,8 +179,8 @@ def stand_up(ctx: Ctx, *, name, recipe=None, network=None, vulnerable=None, publ
 def tear_down(ctx: Ctx, name) -> dict:
     """Remove a managed VM and anything the manager published for it. Auto-tier for managed VMs."""
     res = ctx.state.load()["resources"].get(name)
-    if not res or res.get("type") != "vm":
-        raise PreflightError(f"no manager-owned VM named '{name}'")
+    if not res or res.get("type") not in ("vm", "template"):
+        raise PreflightError(f"no manager-owned VM or template named '{name}'")
     done = []
     if f"publish:{name}" in ctx.state.load()["resources"]:
         plan = firewall.plan_unpublish(ctx.op, ctx.state, name)
@@ -200,7 +203,7 @@ def rollback(ctx: Ctx, name, snapshot="clean-build") -> dict:
     return {"name": name, "vmid": res["vmid"], "rolled_back_to": snapshot}
 
 
-def build_ctx() -> Ctx:
+def build_ctx(template_name: str | None = None) -> Ctx:
     """Wire a Ctx from the private config and runtime data (shared by the CLI and the MCP server)."""
     from . import config, runtime
     from .cli import node_name
@@ -211,7 +214,7 @@ def build_ctx() -> Ctx:
     px, oc = ProxmoxClient(cfg.proxmox), OPNsenseClient(cfg.opnsense)
     store = runtime.approvals()
     pol = store.policy
-    tpl = raw.get("vm_defaults", {}).get("template")
+    tpl = template_name or raw.get("vm_defaults", {}).get("template")
     cands = [t for t in px.templates() if t.get("pool") == pol.pool and (not tpl or t.get("name") == tpl)]
     if len(cands) != 1:
         raise PreflightError(f"expected exactly one managed template (set vm_defaults.template); found {len(cands)}")
