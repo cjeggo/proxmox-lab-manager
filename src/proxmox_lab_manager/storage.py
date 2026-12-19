@@ -1,0 +1,87 @@
+"""Phase 3: bring the bulk HDD into Proxmox as directory storage, via the API only.
+Flow: build_plan (read-only preflight) -> approval -> execute (exact plan, once) -> verify -> record."""
+import httpx
+
+from .approval import ApprovalStore
+from .audit import AuditLog
+from .config import Endpoint, tls_context
+from .proxmox import ProxmoxClient
+from .state import StateStore
+
+MIN_BYTES = 5 * 10**12  # sanity floor for the 6TB disk
+
+
+class PreflightError(RuntimeError):
+    pass
+
+
+class ProxmoxWriter:
+    """The only write path to Proxmox. One method, no generic POST."""
+
+    def __init__(self, ep: Endpoint, transport: httpx.BaseTransport | None = None):
+        self._http = httpx.Client(base_url=f"{ep.url}/api2/json", timeout=30, transport=transport,
+                                  headers={"Authorization": f"PVEAPIToken={ep.auth['token']}"},
+                                  verify=tls_context(ep.ca_file))
+
+    def create_directory_storage(self, node: str, device: str, name: str) -> str:
+        r = self._http.post(f"/nodes/{node}/disks/directory",
+                            data={"name": name, "device": device, "filesystem": "ext4", "add_storage": 1})
+        r.raise_for_status()
+        return r.json()["data"]  # UPID
+
+
+def build_plan(px: ProxmoxClient, node: str, device_id: str, name: str) -> dict:
+    """Read-only. Raises PreflightError if the disk is not a clean, healthy, unused target."""
+    disk = next((d for d in px.disks(node) if d.get("by_id_link") == device_id), None)
+    if not disk:
+        raise PreflightError("allowlisted disk not found on node")
+    if disk.get("used"):
+        raise PreflightError(f"disk is in use: {disk['used']}")
+    if disk.get("gpt"):
+        raise PreflightError("disk already has a partition table")
+    if disk.get("size", 0) < MIN_BYTES:
+        raise PreflightError("disk smaller than expected")
+    smart = px.get(f"/nodes/{node}/disks/smart", disk=disk["devpath"])
+    if smart.get("health") != "PASSED":
+        raise PreflightError(f"SMART health {smart.get('health')}")
+    bad = {a["name"]: a["raw"] for a in smart.get("attributes") or []
+           if a.get("name") in ("Reallocated_Sector_Ct", "Current_Pending_Sector", "Offline_Uncorrectable")
+           and str(a.get("raw", "0")).split()[0] != "0"}
+    if bad:
+        raise PreflightError(f"SMART attributes non-zero: {bad}")
+    if name in {s["storage"] for s in px.get("/storage")}:
+        raise PreflightError(f"storage id '{name}' already exists")
+    if px.get(f"/nodes/{node}/disks/directory"):
+        raise PreflightError("directory mounts already exist on node; review manually")
+    return {"node": node, "device": disk["devpath"], "device_id": device_id, "model": disk["model"],
+            "size": disk["size"], "storage_id": name, "filesystem": "ext4", "add_storage": True,
+            "effect": "DESTROYS ALL DATA on the device: GPT + ext4 + systemd mount + Proxmox directory storage"}
+
+
+def propose(store: ApprovalStore, plan: dict) -> dict:
+    return store.propose("create_directory_storage", {"device_id": plan["device_id"], "node": plan["node"]}, plan)
+
+
+def execute(op_id: str, plan: dict, store: ApprovalStore, writer: ProxmoxWriter, px: ProxmoxClient,
+            state: StateStore, audit: AuditLog) -> dict:
+    store.authorize_execution(op_id, plan)  # raises unless this exact plan is approved, once only
+    node, name = plan["node"], plan["storage_id"]
+    live = build_plan(px, node, plan["device_id"], name)  # re-run preflight at execution time
+    if live != plan:
+        raise PreflightError("environment changed since approval; re-plan")
+    try:
+        upid = writer.create_directory_storage(node, plan["device"], name)
+        px.wait_task(node, upid, timeout=600)
+        st = next((s for s in px.storage(node) if s["storage"] == name), None)
+        if not st or not st.get("active") or st.get("total", 0) < MIN_BYTES:
+            raise RuntimeError("verification failed: storage missing, inactive or too small")
+    except Exception as e:
+        audit.record(event="execute_failed", op_id=op_id, error=str(e)[:300])
+        raise
+    s = state.load()
+    s["resources"][name] = {"type": "storage", "provider": "proxmox", "managed": True, "node": node,
+                            "purpose": "bulk storage", "total_bytes": st["total"]}
+    s["operations"][op_id] = {"action": "create_directory_storage", "result": "ok", "upid": upid}
+    state.save(s)
+    audit.record(event="executed", op_id=op_id, upid=upid, result="ok", storage=name)
+    return st

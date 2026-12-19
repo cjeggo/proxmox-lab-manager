@@ -26,6 +26,7 @@ class Policy:
     protected_vmids: set[int] = field(default_factory=set)       # e.g. the firewall VM
     protected_bridges: set[str] = field(default_factory=set)
     disposable_vmids: set[int] = field(default_factory=set)
+    disk_allowlist: set[str] = field(default_factory=set)       # /dev/disk/by-id/... links that may be formatted
     limits: dict = field(default_factory=lambda: {"max_vcpus_per_vm": 8, "max_memory_gb_per_vm": 24, "max_disk_gb_per_vm": 200})
 
     def classify(self, action: str, target: dict | None = None) -> tuple[str, str]:
@@ -35,6 +36,10 @@ class Policy:
             return PROHIBITED, f"vmid {vmid} is protected"
         if t.get("bridge") in self.protected_bridges and LEVELS.get(action) != AUTO:
             return PROHIBITED, f"bridge {t['bridge']} is protected"
+        if action == "create_directory_storage":  # formats a disk: only allowlisted, human-approved devices
+            if t.get("device_id") not in self.disk_allowlist:
+                return PROHIBITED, "disk is not on the format allowlist"
+            return APPROVAL, "formats an allowlisted disk"
         if action in POWER:
             if vmid in self.disposable_vmids:
                 return AUTO, "approved disposable VM"
@@ -59,5 +64,6 @@ def load_policy(raw: dict | None) -> Policy:
         protected_vmids=set(raw.get("protected_vmids", [])),
         protected_bridges=set(raw.get("protected_bridges", [])),
         disposable_vmids=set(raw.get("disposable_vmids", [])),
+        disk_allowlist=set(raw.get("disk_allowlist", [])),
         **({"limits": raw["limits"]} if "limits" in raw else {}),
     )

@@ -3,7 +3,8 @@ import getpass
 import json
 import sys
 
-from . import runtime
+from . import config, runtime, storage
+from .proxmox import ProxmoxClient
 
 
 def main(argv=None):
@@ -21,8 +22,20 @@ def main(argv=None):
             sys.exit("not approved")
         s.approve(a[1], getpass.getuser())
         print("approved")
+    elif a[:1] == ["plan-storage"] and len(a) == 3:  # plm plan-storage <by-id-link> <storage-id>
+        cfg = config.load()
+        plan = storage.build_plan(ProxmoxClient(cfg.proxmox), "node1", a[1], a[2])
+        op = storage.propose(s, plan)
+        print(json.dumps({k: op[k] for k in ("op_id", "status", "reason", "plan_hash")}, indent=2))
+        print(json.dumps(plan, indent=2))
+    elif a[:1] == ["execute-storage"] and len(a) == 2:  # runs only an approved op, exact plan, once
+        op = json.loads(s._p(a[1]).read_text())
+        cfg = config.load()
+        st = storage.execute(a[1], op["plan"], s, storage.ProxmoxWriter(config.load_provisioning()),
+                             ProxmoxClient(cfg.proxmox), runtime.state(), runtime.audit())
+        print("storage active:", st["storage"], st["total"])
     else:
-        sys.exit("usage: plm pending | show <op> | approve <op>")
+        sys.exit("usage: plm pending | show <op> | approve <op> | plan-storage <by-id> <name> | execute-storage <op>")
 
 
 if __name__ == "__main__":

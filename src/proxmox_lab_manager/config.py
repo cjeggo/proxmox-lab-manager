@@ -57,3 +57,15 @@ def tls_context(ca_file: str | None) -> ssl.SSLContext:
         # lets a pinned leaf certificate act as trust anchor; hostname checking stays ON
         ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
     return ctx
+
+
+def load_provisioning(path: Path | str | None = None) -> Endpoint:
+    """Separate, restricted Proxmox identity used only for approved writes."""
+    p = Path(path).expanduser() if path else Path(os.environ.get("PLM_CONFIG", DEFAULT_CONFIG))
+    raw = yaml.safe_load(p.read_text())
+    px = raw["proxmox"]
+    pv = raw.get("proxmox_provisioning")
+    if not pv:
+        raise RuntimeError("no proxmox_provisioning identity configured")
+    token = f"{_env(pv['token_id_env'])}={_env(pv['token_secret_env'])}"
+    return Endpoint(px["url"].rstrip("/"), {"token": token}, _expand(px.get("ca_file")))
