@@ -65,14 +65,14 @@ def level(store, plan): return firewall.propose_rule(store, plan)["status"]
 
 def test_rule_policy_refuses_wan_management_firewall_and_any(env):
     f, op, w, store, *_ = env
-    assert level(store, rule(op)) == "pending"                                    # allowed lab rule needs approval
+    assert level(store, rule(op)) == "approved"                                   # lab rules are recoverable: automatic
     assert level(store, rule(op, interface="wan")) == "denied"                    # WAN never
     assert level(store, rule(op, destination="plm_mgmt", description="m")) == "denied"   # alias resolves into management cidr
     assert level(store, rule(op, destination="192.0.2.0/24", description="m2")) == "denied"
     assert level(store, rule(op, destination="198.51.100.1", description="self")) == "denied"  # firewall's own address
     assert level(store, rule(op, destination="any", description="any")) == "denied"
     assert level(store, rule(op, source="any", destination="any", description="aa")) == "denied"
-    assert level(store, rule(op, action="block", destination="any", description="blk")) == "pending"  # blocking is safe
+    assert level(store, rule(op, action="block", destination="any", description="blk")) == "approved"  # blocking is safe
 
 
 def test_alias_policy_and_auto_flow(env):
@@ -90,14 +90,14 @@ def posts(f):
     return [c[1].rsplit("/", 1)[-1] for c in f.calls if c[0] == "POST" and "firewall/filter" in c[1] and "search" not in c[1]]
 
 
-def test_rule_requires_approval_then_backup_add_apply_verify(env):
+def test_rule_runs_backup_add_apply_verify(env):
     f, op, w, store, state, audit, backups = env
     plan = rule(op)
     p = firewall.propose_rule(store, plan)
-    with pytest.raises(PermissionError, match="not approved"):
-        firewall.execute_rule(p["op_id"], plan, store, w, op, state, audit, backups, lambda: True, settle=lambda: None)
+    assert p["status"] == "approved"
+    with pytest.raises(PermissionError, match="differs"):                       # only the exact planned rule runs
+        firewall.execute_rule(p["op_id"], {**plan, "protocol": "UDP"}, store, w, op, state, audit, backups, lambda: True, settle=lambda: None)
     assert posts(f) == []
-    store.approve(p["op_id"], "t")
     res = firewall.execute_rule(p["op_id"], plan, store, w, op, state, audit, backups, lambda: True, settle=lambda: None)
     assert posts(f) == ["addRule", "apply"]  # no savepoint/rollback calls: 26.7 has none
     bk = next(backups.glob("*.xml"))
@@ -107,7 +107,7 @@ def test_rule_requires_approval_then_backup_add_apply_verify(env):
 
 def test_failed_verification_undoes_the_change(env):
     f, op, w, store, state, audit, backups = env
-    plan = rule(op); p = firewall.propose_rule(store, plan); store.approve(p["op_id"], "t")
+    plan = rule(op); p = firewall.propose_rule(store, plan)
     checks = iter([False, True])  # fails after apply, passes after the undo
     with pytest.raises(RuntimeError, match="Rule removed again"):
         firewall.execute_rule(p["op_id"], plan, store, w, op, state, audit, backups, lambda: next(checks), settle=lambda: None)
@@ -117,14 +117,14 @@ def test_failed_verification_undoes_the_change(env):
 
 def test_unverified_undo_is_reported_loudly(env):
     f, op, w, store, state, audit, backups = env
-    plan = rule(op); p = firewall.propose_rule(store, plan); store.approve(p["op_id"], "t")
+    plan = rule(op); p = firewall.propose_rule(store, plan)
     with pytest.raises(RuntimeError, match="UNDO NOT VERIFIED"):
         firewall.execute_rule(p["op_id"], plan, store, w, op, state, audit, backups, lambda: False, settle=lambda: None)
 
 
 def test_interface_change_after_apply_counts_as_failure(env):
     f, op, w, store, state, audit, backups = env
-    plan = rule(op); p = firewall.propose_rule(store, plan); store.approve(p["op_id"], "t")
+    plan = rule(op); p = firewall.propose_rule(store, plan)
 
     def flip():
         f.iface_status = "down"

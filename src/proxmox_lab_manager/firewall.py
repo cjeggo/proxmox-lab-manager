@@ -69,7 +69,7 @@ def plan_alias(op: OPNsenseClient, name, type_, content, description="") -> dict
 
 
 def plan_rule(op: OPNsenseClient, *, interface, action, protocol, source, destination, destination_port="",
-              description, enabled=True) -> dict:
+              description, enabled=True, destination_not=False, window=False) -> dict:
     ifaces = op.interfaces()
     rows = ifaces.get("rows", ifaces) if isinstance(ifaces, dict) else ifaces
     firewall_ips = sorted({r["addr4"].split("/")[0] for r in rows if r.get("addr4")})
@@ -79,6 +79,7 @@ def plan_rule(op: OPNsenseClient, *, interface, action, protocol, source, destin
         raise PreflightError("a rule with this description already exists")
     return {"interface": interface, "action": action, "protocol": protocol, "source": source, "destination": destination,
             "destination_port": destination_port, "description": TAG + description, "enabled": enabled,
+            "destination_not": destination_not, "window": window, "ports": _tokens(destination_port) if destination_port else [],
             "source_resolved": resolve(op, source), "destination_resolved": resolve(op, destination),
             "firewall_ips": firewall_ips}
 
@@ -93,12 +94,14 @@ def plan_delete_rule(op: OPNsenseClient, state: StateStore, name: str) -> dict:
 
 def _rule_target(plan: dict) -> dict:
     return {"interface": plan["interface"], "action": plan["action"], "source": plan["source_resolved"],
-            "destination": plan["destination_resolved"], "firewall_ips": plan["firewall_ips"]}
+            "destination": plan["destination_resolved"], "firewall_ips": plan["firewall_ips"], "ports": plan["ports"],
+            "destination_not": plan["destination_not"], "window": plan["window"]}
 
 
 def propose_alias(store: ApprovalStore, plan): return store.propose("create_firewall_alias", {"name": plan["name"], "type": plan["type"]}, plan)
 def propose_rule(store: ApprovalStore, plan): return store.propose("create_firewall_rule", _rule_target(plan), plan)
 def propose_delete_rule(store: ApprovalStore, plan): return store.propose("delete_firewall_rule", {"owned": True, "interface": plan["interface"]}, plan)
+def propose_delete_alias(store: ApprovalStore, plan): return store.propose("delete_firewall_alias", {"owned": True, "name": plan["name"]}, plan)
 
 
 # ---------- execution
@@ -133,7 +136,8 @@ def execute_alias(op_id, plan, store, writer, op: OPNsenseClient, state: StateSt
 def _rule_fields(plan: dict) -> dict:
     return {"enabled": "1" if plan["enabled"] else "0", "action": plan["action"], "quick": "1", "interface": plan["interface"],
             "direction": "in", "ipprotocol": "inet", "protocol": plan["protocol"], "source_net": plan["source"],
-            "destination_net": plan["destination"], "destination_port": plan["destination_port"],
+            "destination_net": plan["destination"], "destination_not": "1" if plan["destination_not"] else "0",
+            "destination_port": plan["destination_port"],
             "description": plan["description"], "log": "1"}
 
 

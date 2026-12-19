@@ -5,7 +5,7 @@ from proxmox_lab_manager import vms
 from proxmox_lab_manager.approval import ApprovalStore
 from proxmox_lab_manager.audit import AuditLog
 from proxmox_lab_manager.config import Endpoint
-from proxmox_lab_manager.policy import PROHIBITED, Policy
+from proxmox_lab_manager.policy import APPROVAL, PROHIBITED, Policy
 from proxmox_lab_manager.proxmox import ProxmoxClient
 from proxmox_lab_manager.state import StateStore
 from proxmox_lab_manager.storage import PreflightError, ProxmoxWriter
@@ -54,16 +54,12 @@ def env(tmp_path):
     return f, px, w, ApprovalStore(tmp_path / "ops", Policy(protected_vmids={106}), a), StateStore(tmp_path / "s.json"), a
 
 
-def test_delete_needs_approval_stops_then_deletes_and_updates_state(env):
+def test_delete_stops_then_deletes_and_updates_state(env):
     f, px, w, store, state, audit = env
     s = state.load(); s["resources"]["vm"] = {"vmid": 1201}; state.save(s)
     plan = vms.plan_delete(px, "n1", 1201)
     assert plan["was_running"] and plan["destroys_disks"] == ["fast:vm-1201-disk-0"]   # cloud-init drive is not listed as data
-    op = vms.propose_delete(store, plan); assert op["status"] == "pending"
-    with pytest.raises(PermissionError, match="not approved"):
-        vms.execute_delete(op["op_id"], plan, store, w, px, state, audit)
-    assert f.calls == []
-    store.approve(op["op_id"], "t")
+    op = vms.propose_delete(store, plan); assert op["status"] == "approved"   # managed VMs are rebuildable
     vms.execute_delete(op["op_id"], plan, store, w, px, state, audit)
     assert [c[0] + " " + c[1].rsplit("/", 1)[-1] for c in f.calls] == ["POST stop", "DELETE 1201"]
     assert 1201 not in f.rows and "vm" not in state.load()["resources"]
@@ -71,13 +67,10 @@ def test_delete_needs_approval_stops_then_deletes_and_updates_state(env):
 
 def test_only_manager_owned_vms_can_be_deleted(env):
     f, px, w, store, *_ = env
-    for vmid in (100, 106):
-        try:
-            plan = vms.plan_delete(px, "n1", vmid)
-        except PreflightError:
-            continue
-        assert vms.propose_delete(store, plan)["status"] == "denied"
-    assert Policy().classify("delete_vm", {"vmid": 1201, "pool": "other"})[0] == PROHIBITED
+    legacy = vms.plan_delete(px, "n1", 100)                                   # exists, but not in the manager's pool
+    assert vms.propose_delete(store, legacy)["status"] == "pending"           # needs a human
+    assert Policy(protected_vmids={106}).classify("delete_vm", {"vmid": 106, "pool": "plm"})[0] == PROHIBITED
+    assert Policy().classify("delete_vm", {"vmid": 1201, "pool": "other"})[0] == APPROVAL
 
 
 def test_template_with_linked_clone_is_refused(env):

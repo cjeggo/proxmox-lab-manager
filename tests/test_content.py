@@ -58,11 +58,10 @@ def test_approved_change_applies_and_verifies(tmp_path):
     plan = storage.build_content_plan(px, "n1", "host", [])
     assert plan["before"] == ["backup", "import", "iso", "vztmpl"] and plan["content"] == []
     op = storage.propose_content(store, plan)
-    assert op["status"] == "pending"
-    with pytest.raises(PermissionError):
-        storage.execute_content(op["op_id"], plan, store, w, px, a)
+    assert op["status"] == "approved"           # reversible metadata change, guarded by preflight
+    with pytest.raises(PermissionError, match="differs"):
+        storage.execute_content(op["op_id"], {**plan, "content": ["iso"]}, store, w, px, a)
     assert fake.puts == []
-    store.approve(op["op_id"], "tester")
     storage.execute_content(op["op_id"], plan, store, w, px, a)
     assert fake.puts == [("host", "content=")]
 
@@ -79,7 +78,7 @@ def test_bulk_types_prohibited_on_fast_and_host_storage(tmp_path):
         plan = storage.build_content_plan(px, "n1", sid, ["images", "iso"])
         assert storage.propose_content(store, plan)["status"] == "denied"
     ok = storage.build_content_plan(px, "n1", "bulk", ["iso", "images", "import"])
-    assert storage.propose_content(store, ok)["status"] == "pending"
+    assert storage.propose_content(store, ok)["status"] == "approved"
 
 
 def test_unknown_storage_has_no_role():
