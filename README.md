@@ -44,6 +44,7 @@ uv run plm pending             # operations awaiting human approval
 uv run plm approve <op-id>     # human approval of an exact plan (type the hash prefix to confirm)
 uv run plm up <name> recipe=juice-shop          # build, provision, smoke-test and publish a VM end to end
 uv run plm up <name> network=<lab-network>      # plain VM on a lab network (static address, guest agent)
+uv run plm state-recover                       # restore the newest valid backup of a corrupt state file
 uv run plm verify                               # prove the lab is still safe (isolation, no open windows, published ports, drift)
 uv run plm allow attacker <vm> <port>           # let one lab network reach one port on one managed VM
 uv run plm bake                                 # (re)build the base template the VMs clone from
@@ -81,7 +82,7 @@ See `CLAUDE.md` for the rules a session must follow.
 
 ## MCP tools
 Read-only discovery for both systems (nodes, VMs, containers, storage, disks, networks, templates, snapshots,
-tasks, interfaces, firewall rules and aliases, gateways, DHCP, routing, state drift), `propose_operation`, and the
+tasks, interfaces, firewall rules and aliases, gateways, DHCP, routing, state drift), `propose_operation` (always needs a human to approve the exact plan), and the
 provisioning tools `lab_status`, `stand_up_vm`, `vm_exec`, `power_vm`, `rollback_vm` and `tear_down_vm`. There is no tool that
 approves anything.
 See [docs/capability-map.md](docs/capability-map.md) for which API endpoints are verified.

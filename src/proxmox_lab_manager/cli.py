@@ -120,6 +120,8 @@ def main(argv=None):
         print(json.dumps(bake.bake(ctx, name=kv.get("name", "rocky10-base-tpl"), user=d["ciuser"],
               key=str(Path(d["ssh_public_key_file"]).expanduser().with_suffix("")), seed_script=(rd / "bake-base.sh").read_text(),
               seal_script=(rd / "bake-seal.sh").read_text())))
+    elif a[:1] == ["state-recover"]:  # plm state-recover  (restore the newest valid backup of a corrupt state file)
+        print("restored from", runtime.state().recover())
     elif a[:1] == ["verify"]:  # plm verify  (exit 1 if any check fails)
         from . import provision, verify
         res = verify.run(provision.build_ctx())

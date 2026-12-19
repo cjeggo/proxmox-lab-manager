@@ -139,3 +139,37 @@ def test_load_policy_defaults_and_values():
     assert load_policy(None).protected_vmids == set()
     assert load_policy({"protected_vmids": [106]}).classify("stop_vm", {"vmid": 106})[0] == PROHIBITED
     assert load_policy({"egress_ports": [80, 443]}).egress_ports == {"80", "443"}
+
+
+def test_corrupt_state_is_recoverable_and_the_bad_file_is_kept(tmp_path):
+    s = StateStore(tmp_path / "state.json")
+    st = s.load(); st["resources"]["a"] = {"type": "vm", "vmid": 1}; s.save(st)
+    st["resources"]["b"] = {"type": "vm", "vmid": 2}; s.save(st)            # second save backs up the first
+    s.path.write_text('{"schema_version": 1, "resources": {')                # simulate a torn / hand-damaged file
+    with pytest.raises(RuntimeError, match="plm state-recover"):
+        s.load()
+    s.recover()
+    assert "a" in s.load()["resources"]
+    assert list(tmp_path.glob("state.corrupt-*.json"))                      # nothing destroyed
+    empty = StateStore(tmp_path / "other" / "state.json"); empty.path.write_text("{bad")
+    with pytest.raises(RuntimeError, match="no valid state backup"):
+        empty.recover()
+
+
+def test_state_backups_are_capped(tmp_path):
+    s = StateStore(tmp_path / "state.json"); st = s.load()
+    for i in range(205):
+        st["n"] = i; s.save(st)
+    assert len(list((tmp_path / "backups").glob("state-*.json"))) == 200
+
+
+def test_untrusted_proposals_can_never_be_auto(store):
+    # a caller-supplied target says "harmless read" while the plan is something else entirely
+    op = store.propose("inspect", {}, {"really": "delete everything"}, untrusted=True)
+    assert op["status"] == "pending" and op["level"] == "approval"
+    with pytest.raises(PermissionError, match="not approved"):
+        store.authorize_execution(op["op_id"], {"really": "delete everything"})      # a plain `plm execute` is refused
+    store.approve(op["op_id"], "human")                                               # only a human reading the plan unlocks it
+    store.authorize_execution(op["op_id"], {"really": "delete everything"})
+    assert store.propose("inspect", {}, {}, untrusted=False)["status"] == "approved"   # trusted (built-in) callers are unchanged
+    assert store.propose("format_disk", {}, {}, untrusted=True)["status"] == "denied"  # prohibited stays prohibited

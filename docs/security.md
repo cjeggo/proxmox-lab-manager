@@ -45,13 +45,20 @@ pointing it at anything you care about.
   `power_vm` for them. Storage formatting needs `Sys.Modify` on `/`: grant it temporarily and remove it.
 - OPNsense key: aliases, filter rules, NAT, backup download, apply.
 
+## What this does NOT defend against
+- A process running as your user with an unrestricted shell can edit operation files or run `plm approve` itself. The
+  guard for that is your agent client's permission prompt on `plm approve` (and on `git push`); keep it on.
+- Operations proposed through the generic `propose_operation` tool carry a caller-supplied target that policy cannot
+  tie to the plan, so they are *never* automatic: a human reviews the exact plan. Built-in tools derive their own target
+  from their own plan.
+
 ## Known limits
 - OPNsense 26.7 removed savepoint/rollback. Firewall changes are backup -> add -> apply -> verify -> self-undo. A change
   that cuts the manager off from the firewall cannot be undone by the manager; policy keeps rules away from WAN,
   management and the firewall for that reason. Config backups contain secrets and are written `0600`.
 - The OPNsense API in a lab may be plain HTTP; do not do that across an untrusted network.
 - Builds are serialised across sessions on one machine by a file lock; there is no multi-machine coordination.
-- Live failure paths (firewall self-undo, failed bake) are covered by mocks, not by deliberate live fault injection.
+- The firewall self-undo and a failed bake were also fault-injected against a real lab (forced verification failure, forced bake failure); both cleaned up after themselves.
 
 ## Reporting
 Open a GitHub security advisory rather than a public issue.

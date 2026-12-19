@@ -199,9 +199,10 @@ def get_state_drift(node: str) -> dict:
 
 @mcp.tool()
 def propose_operation(action: str, target: dict, plan: dict) -> dict:
-    """Propose a change. Classified by policy; sensitive ones wait for a human to run `plm approve`.
-    This tool can never approve or execute anything."""
-    op = runtime.approvals().propose(action, target, plan)
+    """Propose a change for a human to review. Because the target here is caller-supplied, anything proposed through this
+    tool always waits for a human to run `plm approve` on the exact plan (provisioning tools like stand_up_vm need no
+    approval). This tool can never approve or execute anything."""
+    op = runtime.approvals().propose(action, target, plan, untrusted=True)
     return {k: op[k] for k in ("op_id", "status", "level", "reason", "plan_hash")}
 
 

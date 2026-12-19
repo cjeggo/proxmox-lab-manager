@@ -26,11 +26,20 @@ class ApprovalStore:
             raise ValueError("bad operation id")
         return self.dir / f"{op_id}.json"
 
-    def propose(self, action: str, target: dict, plan: dict, requested_by: str = "agent") -> dict:
-        level, why = self.policy.classify(action, target)
+    def _level(self, op: dict) -> tuple[str, str]:
+        level, why = self.policy.classify(op["action"], op["target"])
+        if level == AUTO and op.get("min_level") == APPROVAL:  # untrusted proposer: a human must look at the exact plan
+            return APPROVAL, "proposed through the generic tool: the target was supplied by the caller, so a human reviews the plan"
+        return level, why
+
+    def propose(self, action: str, target: dict, plan: dict, requested_by: str = "agent", untrusted: bool = False) -> dict:
+        """`untrusted=True` is for callers that supply their own `target` (the MCP propose tool): policy classifies the target,
+        which nothing ties to the plan, so such an operation can never be auto - a human approves the exact plan."""
         op = {"op_id": str(uuid.uuid4()), "action": action, "target": target, "plan": plan,
-              "plan_hash": plan_hash(plan), "level": level, "reason": why,
+              "plan_hash": plan_hash(plan), "min_level": APPROVAL if untrusted else None,
               "requested_by": requested_by, "created": time.time(), "approved": False}
+        op["level"], op["reason"] = self._level(op)
+        level, why = op["level"], op["reason"]
         self.audit.record(event="proposed", **{k: op[k] for k in ("op_id", "action", "target", "plan_hash", "level", "reason")})
         if level == PROHIBITED:
             return {**op, "status": "denied"}
@@ -41,7 +50,7 @@ class ApprovalStore:
     def approve(self, op_id: str, approver: str) -> dict:
         """CLI-only. Re-checks policy so a stale file cannot approve a now-prohibited action."""
         op = json.loads(self._p(op_id).read_text())
-        level, _ = self.policy.classify(op["action"], op["target"])
+        level, _ = self._level(op)
         if level == PROHIBITED:
             raise PermissionError("action is prohibited by current policy")
         if plan_hash(op["plan"]) != op["plan_hash"]:
@@ -54,7 +63,7 @@ class ApprovalStore:
     def authorize_execution(self, op_id: str, plan: dict) -> dict:
         """Called by the orchestrator before any write: exact approved plan only, and only once."""
         op = json.loads(self._p(op_id).read_text())
-        level, why = self.policy.classify(op["action"], op["target"])
+        level, why = self._level(op)
         if level == PROHIBITED:
             raise PermissionError(why)
         if level == APPROVAL and not op["approved"]:
