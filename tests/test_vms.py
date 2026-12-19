@@ -140,5 +140,5 @@ def test_image_download_policy(env):
 
 def test_writer_surface_is_exactly_the_reviewed_set():
     public = sorted(m for m in dir(ProxmoxWriter) if not m.startswith("_"))
-    assert public == ["clone_vm", "convert_to_template", "create_directory_storage", "create_vm", "download_url",
-                      "resize_disk", "set_storage_content", "start_vm"]
+    assert public == ["clone_vm", "convert_to_template", "create_directory_storage", "create_vm", "delete_vm",
+                      "download_url", "resize_disk", "set_storage_content", "start_vm", "stop_vm"]

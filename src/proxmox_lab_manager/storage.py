@@ -57,6 +57,14 @@ class ProxmoxWriter:
     def start_vm(self, node: str, vmid: int):
         return self._task(self._http.post(f"/nodes/{node}/qemu/{vmid}/status/start"))
 
+    def stop_vm(self, node: str, vmid: int):
+        return self._task(self._http.post(f"/nodes/{node}/qemu/{vmid}/status/stop"))
+
+    def delete_vm(self, node: str, vmid: int):
+        # purge removes the VM from backup jobs/HA; destroy-unreferenced-disks removes its disks
+        return self._task(self._http.delete(f"/nodes/{node}/qemu/{vmid}",
+                                            params={"purge": 1, "destroy-unreferenced-disks": 1}))
+
     def set_storage_content(self, storage: str, content: list[str]) -> None:
         r = self._http.put(f"/storage/{storage}", data={"content": ",".join(content)})
         r.raise_for_status()

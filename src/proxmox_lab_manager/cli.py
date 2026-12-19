@@ -86,21 +86,27 @@ def main(argv=None):
         plan = vms.plan_clone(px, node_name(px), template_vmid=int(a[1]), vmid=vms.next_vmid(px, pol.managed_vmid_range),
                               name=a[2], pool=pol.pool, disk_gb=int(a[3]) if len(a) == 4 else vms.PROFILES["small-linux"][2])
         _show(vms.propose_clone(s, plan), plan)
+    elif a[:1] == ["plan-delete"] and len(a) == 2:  # plm plan-delete <vmid>
+        px = ProxmoxClient(config.load().proxmox)
+        plan = vms.plan_delete(px, node_name(px), int(a[1]))
+        _show(vms.propose_delete(s, plan), plan)
     elif a[:1] == ["execute"] and len(a) == 2:  # runs an approved op, dispatching on its action
         op = json.loads(s._p(a[1]).read_text())
         px = ProxmoxClient(config.load().proxmox)
         w = storage.ProxmoxWriter(config.load_provisioning())
         act, plan = op["action"], op["plan"]
         if act == "download_image":
-            print("image:", vms.execute_image(a[1], plan, s, w, px, runtime.audit()))
+            print("image:", vms.execute_image(a[1], plan, s, w, px, runtime.audit(), runtime.state()))
         elif act == "build_template":
             vms.execute_template(a[1], plan, s, w, px, runtime.state(), runtime.audit()); print("template ready:", plan["vmid"])
+        elif act == "delete_vm":
+            vms.execute_delete(a[1], plan, s, w, px, runtime.state(), runtime.audit()); print("deleted:", plan["vmid"])
         elif act == "clone_template":
             print(json.dumps(vms.execute_clone(a[1], plan, s, w, px, runtime.state(), runtime.audit())))
         else:
             sys.exit(f"no executor for {act}")
     else:
-        sys.exit("usage: plm pending | show <op> | approve <op> [--confirm <hash8>] | plan-storage <serial> <name> | execute-storage <op> | plan-content <storage> <csv|none> | execute-content <op> | plan-image|plan-template|plan-clone ... | execute <op>")
+        sys.exit("usage: plm pending | show <op> | approve <op> [--confirm <hash8>] | plan-storage <serial> <name> | execute-storage <op> | plan-content <storage> <csv|none> | execute-content <op> | plan-image|plan-template|plan-clone ... | plan-delete <vmid> | execute <op>")
 
 
 if __name__ == "__main__":

@@ -62,6 +62,13 @@ class Policy:
             if errs := self.check_limits(t.get("vcpus", 0), t.get("memory_gb", 0), t.get("disk_gb", 0)):
                 return PROHIBITED, "; ".join(errs)
             return AUTO, "managed VM inside all guardrails (range, pool, bridge, storage, limits)"
+        if action == "delete_vm":  # destructive: only VMs the manager owns, always with a human
+            lo, hi = self.managed_vmid_range
+            if not lo <= int(t.get("vmid", 0)) <= hi:
+                return PROHIBITED, f"vmid outside managed range {lo}-{hi}; not a manager-owned VM"
+            if t.get("pool") != self.pool:
+                return PROHIBITED, f"VM is not in pool '{self.pool}'"
+            return APPROVAL, "destroys a managed VM and its disks"
         if action == "set_storage_content":
             role = self.storage_roles.get(t.get("storage", ""))
             if role is None:

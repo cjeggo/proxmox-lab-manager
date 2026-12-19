@@ -1,4 +1,5 @@
 """Phase 4: image download -> cloud-init template -> clone and start. Each step is plan -> approval -> exact plan, once."""
+import re
 import time
 from urllib.parse import quote
 
@@ -85,6 +86,28 @@ def plan_clone(px, node, *, template_vmid, vmid, name, pool, disk_gb, start=True
             "storage": storage, "bridge": bridge, "cores": cores, "memory_mb": mem, "disk_gb": disk_gb, "start": start}
 
 
+def plan_delete(px, node, vmid) -> dict:
+    rows = {r["vmid"]: r for r in _vm_rows(px)}
+    r = rows.get(vmid)
+    if not r:
+        raise PreflightError(f"vm {vmid} not found")
+    cfg = px.vm_config(node, vmid)
+    disks = sorted(v.split(",")[0] for k, v in cfg.items()
+                   if re.match(r"(scsi|virtio|sata|ide|efidisk|tpmstate)\d+$", k) and "media=cdrom" not in v
+                   and not v.startswith("none") and "cloudinit" not in v)
+    if r.get("template"):  # a template with linked clones would take them down with it
+        dependents = [o["vmid"] for o in rows.values() if o["vmid"] != vmid and any(
+            isinstance(v, str) and f"base-{vmid}-" in v for v in px.vm_config(node, o["vmid"]).values())]
+        if dependents:
+            raise PreflightError(f"VM(s) {sorted(dependents)} are linked clones of template {vmid}")
+    return {"node": node, "vmid": vmid, "name": r.get("name"), "pool": r.get("pool"), "template": bool(r.get("template")),
+            "was_running": r.get("status") == "running", "destroys_disks": disks}
+
+
+def propose_delete(store: ApprovalStore, plan):
+    return store.propose("delete_vm", {"vmid": plan["vmid"], "pool": plan["pool"]}, plan)
+
+
 def propose_image(store: ApprovalStore, plan):
     return store.propose("download_image", {"url": plan["url"], "storage": plan["storage"]}, plan)
 
@@ -108,7 +131,7 @@ def _guard(op_id, plan, store, rebuild):
         raise PreflightError("environment changed since approval; re-plan")
 
 
-def execute_image(op_id, plan, store, writer: ProxmoxWriter, px, audit: AuditLog):
+def execute_image(op_id, plan, store, writer: ProxmoxWriter, px, audit: AuditLog, state: StateStore | None = None):
     _guard(op_id, plan, store, lambda: plan_image(px, plan["node"], plan["storage"], plan["url"], plan["filename"], plan["sha256"]))
     try:
         upid = writer.download_url(plan["node"], plan["storage"], plan["url"], plan["filename"], plan["sha256"])
@@ -118,7 +141,13 @@ def execute_image(op_id, plan, store, writer: ProxmoxWriter, px, audit: AuditLog
         raise
     _wait(px, plan["node"], upid, timeout=1800)
     audit.record(event="executed", op_id=op_id, action="download_image", file=plan["filename"])
-    return f"{plan['storage']}:import/{plan['filename']}"
+    volid = f"{plan['storage']}:import/{plan['filename']}"
+    if state is not None:
+        s = state.load()
+        s["resources"][f"image:{plan['filename']}"] = {"type": "image", "volid": volid, "source_url": plan["url"],
+                                                        "sha256": plan["sha256"], "downloaded": time.strftime("%Y-%m-%d")}
+        state.save(s)
+    return volid
 
 
 def template_params(p: dict) -> dict:
@@ -153,8 +182,12 @@ def execute_template(op_id, plan, store, writer, px, state: StateStore, audit):
         audit.record(event="execute_failed", op_id=op_id, vmid=vmid, error=str(e)[:300])
         raise
     s = state.load()
+    img = next((v for v in s["resources"].values() if v.get("type") == "image" and v["volid"] == plan["image_volid"]), {})
     s["resources"][plan["name"]] = {"type": "template", "provider": "proxmox", "vmid": vmid, "managed": True,
-                                    "profile": plan["profile"], "image": plan["image_volid"], "network": plan["bridge"]}
+                                    "profile": plan["profile"], "network": plan["bridge"],
+                                    "manifest": {"build_method": "vendor cloud image + cloud-init", "source_image": plan["image_volid"],
+                                                 "source_url": img.get("source_url"), "sha256": img.get("sha256"),
+                                                 "created": time.strftime("%Y-%m-%d"), "template_vmid": vmid, "ciuser": plan["ciuser"]}}
     s["operations"][op_id] = {"action": "build_template", "result": "ok"}
     state.save(s)
     audit.record(event="executed", op_id=op_id, action="build_template", vmid=vmid)
@@ -193,3 +226,22 @@ def execute_clone(op_id, plan, store, writer, px, state, audit, ip_timeout=300, 
     state.save(s)
     audit.record(event="executed", op_id=op_id, action="clone_template", vmid=vmid, ips=ips)
     return {"vmid": vmid, "mac": mac, "ips": ips}
+
+
+def execute_delete(op_id, plan, store, writer, px, state, audit):
+    _guard(op_id, plan, store, lambda: plan_delete(px, plan["node"], plan["vmid"]) | {"was_running": plan["was_running"]})
+    n, vmid = plan["node"], plan["vmid"]
+    try:
+        if px.vm_status(n, vmid)["status"] == "running":
+            _wait(px, n, writer.stop_vm(n, vmid))
+        _wait(px, n, writer.delete_vm(n, vmid))
+        if any(r["vmid"] == vmid for r in _vm_rows(px)):
+            raise RuntimeError("verification failed: VM still exists")
+    except Exception as e:
+        audit.record(event="execute_failed", op_id=op_id, vmid=vmid, error=str(e)[:300])
+        raise
+    s = state.load()
+    s["resources"] = {k: v for k, v in s["resources"].items() if v.get("vmid") != vmid}
+    s["operations"][op_id] = {"action": "delete_vm", "result": "ok", "vmid": vmid}
+    state.save(s)
+    audit.record(event="executed", op_id=op_id, action="delete_vm", vmid=vmid, destroyed=plan["destroys_disks"])
