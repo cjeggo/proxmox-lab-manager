@@ -7,6 +7,17 @@ from . import config, runtime, storage
 from .proxmox import ProxmoxClient
 
 
+def node_name(px: ProxmoxClient) -> str:
+    """`proxmox.node` from config, else the cluster's only node."""
+    configured = runtime.raw_config().get("proxmox", {}).get("node")
+    if configured:
+        return configured
+    nodes = px.nodes()
+    if len(nodes) != 1:
+        sys.exit("multiple nodes: set proxmox.node in config")
+    return nodes[0]["node"]
+
+
 def main(argv=None):
     a = argv if argv is not None else sys.argv[1:]
     s = runtime.approvals()
@@ -27,7 +38,8 @@ def main(argv=None):
         print("approved")
     elif a[:1] == ["plan-storage"] and len(a) == 3:  # plm plan-storage <disk-serial> <storage-id>
         cfg = config.load()
-        plan = storage.build_plan(ProxmoxClient(cfg.proxmox), "node1", a[1], a[2])
+        px = ProxmoxClient(cfg.proxmox)
+        plan = storage.build_plan(px, node_name(px), a[1], a[2])
         op = storage.propose(s, plan)
         print(json.dumps({k: op[k] for k in ("op_id", "status", "reason", "plan_hash")}, indent=2))
         print(json.dumps(plan, indent=2))

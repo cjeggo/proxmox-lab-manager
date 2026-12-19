@@ -2,6 +2,7 @@
 # Credentials are read from environment variables (or Keychain via your shell), never stored here.
 proxmox:
   url: https://pve.example.lan:8006
+  # node: pve1                             # optional; defaults to the cluster's only node
   token_id_env: PLM_PROXMOX_TOKEN_ID      # e.g. user@realm!tokenname
   token_secret_env: PLM_PROXMOX_TOKEN_SECRET
   ca_file: ~/.config/proxmox-lab-manager/pve-node.pem   # pinned node cert or CA bundle; verification is never disabled
