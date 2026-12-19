@@ -8,6 +8,8 @@ from .config import Endpoint, tls_context
 from .proxmox import ProxmoxClient
 from .state import StateStore
 
+from .policy import BULK_CONTENT
+
 MIN_BYTES = 5 * 10**12  # sanity floor for the 6TB disk
 
 
@@ -28,6 +30,10 @@ class ProxmoxWriter:
                             data={"name": name, "device": device, "filesystem": "ext4", "add_storage": 1})
         r.raise_for_status()
         return r.json()["data"]  # UPID
+
+    def set_storage_content(self, storage: str, content: list[str]) -> None:
+        r = self._http.put(f"/storage/{storage}", data={"content": ",".join(content)})
+        r.raise_for_status()
 
 
 def build_plan(px: ProxmoxClient, node: str, serial: str, name: str) -> dict:
@@ -90,3 +96,41 @@ def execute(op_id: str, plan: dict, store: ApprovalStore, writer: ProxmoxWriter,
     state.save(s)
     audit.record(event="executed", op_id=op_id, upid=upid, result="ok", storage=name)
     return st
+
+
+def build_content_plan(px: ProxmoxClient, node: str, storage: str, content: list[str]) -> dict:
+    """Read-only. Refuses if removing a content type would hide files that are still there."""
+    cur = next((s for s in px.storage(node) if s["storage"] == storage), None)
+    if not cur:
+        raise PreflightError(f"storage '{storage}' not found")
+    before = sorted(c for c in (cur.get("content") or "").split(",") if c)
+    new = sorted(set(content))
+    for ctype in set(before) - set(new):
+        if ctype in BULK_CONTENT | {"images", "rootdir"}:
+            left = px.get(f"/nodes/{node}/storage/{storage}/content", content=ctype)
+            if left:
+                raise PreflightError(f"{len(left)} '{ctype}' item(s) still on '{storage}'; move them first")
+    return {"node": node, "storage": storage, "before": before, "content": new}
+
+
+def propose_content(store: ApprovalStore, plan: dict) -> dict:
+    return store.propose("set_storage_content", {"storage": plan["storage"], "content": plan["content"]}, plan)
+
+
+def execute_content(op_id: str, plan: dict, store: ApprovalStore, writer: ProxmoxWriter, px: ProxmoxClient,
+                    audit: AuditLog) -> dict:
+    store.authorize_execution(op_id, plan)
+    if build_content_plan(px, plan["node"], plan["storage"], plan["content"]) != plan:
+        raise PreflightError("environment changed since approval; re-plan")
+    try:
+        writer.set_storage_content(plan["storage"], plan["content"])
+    except httpx.HTTPStatusError as e:
+        if 400 <= e.response.status_code < 500:  # rejected: nothing changed, approval stays usable
+            store.release(op_id, f"rejected {e.response.status_code}")
+        raise
+    now = next(s for s in px.storage(plan["node"]) if s["storage"] == plan["storage"])
+    got = sorted(c for c in (now.get("content") or "").split(",") if c)
+    audit.record(event="executed", op_id=op_id, storage=plan["storage"], before=plan["before"], after=got)
+    if got != plan["content"]:
+        raise RuntimeError(f"verification failed: expected {plan['content']}, got {got}")
+    return now

@@ -49,8 +49,21 @@ def main(argv=None):
         st = storage.execute(a[1], op["plan"], s, storage.ProxmoxWriter(config.load_provisioning()),
                              ProxmoxClient(cfg.proxmox), runtime.state(), runtime.audit())
         print("storage active:", st["storage"], st["total"])
+    elif a[:1] == ["plan-content"] and len(a) == 3:  # plm plan-content <storage> <csv|none>
+        px = ProxmoxClient(config.load().proxmox)
+        content = [] if a[2] == "none" else a[2].split(",")
+        plan = storage.build_content_plan(px, node_name(px), a[1], content)
+        op = storage.propose_content(s, plan)
+        print(json.dumps({k: op[k] for k in ("op_id", "status", "reason", "plan_hash")}, indent=2))
+        print(json.dumps(plan, indent=2))
+    elif a[:1] == ["execute-content"] and len(a) == 2:
+        op = json.loads(s._p(a[1]).read_text())
+        px = ProxmoxClient(config.load().proxmox)
+        st = storage.execute_content(a[1], op["plan"], s, storage.ProxmoxWriter(config.load_provisioning()),
+                                     px, runtime.audit())
+        print("content now:", st.get("content"))
     else:
-        sys.exit("usage: plm pending | show <op> | approve <op> [--confirm <hash8>] | plan-storage <serial> <name> | execute-storage <op>")
+        sys.exit("usage: plm pending | show <op> | approve <op> [--confirm <hash8>] | plan-storage <serial> <name> | execute-storage <op> | plan-content <storage> <csv|none> | execute-content <op>")
 
 
 if __name__ == "__main__":

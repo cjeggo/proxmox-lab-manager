@@ -17,6 +17,7 @@ LEVELS = {
         "modify_wan", "change_default_route", "disable_firewall", "remove_approval_controls",
         "bypass_policy"], PROHIBITED),
 }
+BULK_CONTENT = {"iso", "vztmpl", "backup", "import", "snippets"}  # never on fast or host-only storage
 # start/stop is automatic only for approved disposable VMs
 POWER = {"start_vm", "stop_vm", "reboot_vm"}
 
@@ -26,6 +27,7 @@ class Policy:
     protected_vmids: set[int] = field(default_factory=set)       # e.g. the firewall VM
     protected_bridges: set[str] = field(default_factory=set)
     disposable_vmids: set[int] = field(default_factory=set)
+    storage_roles: dict[str, str] = field(default_factory=dict)  # storage id -> fast | host | bulk
     disk_allowlist: set[str] = field(default_factory=set)       # disk serial numbers that may be formatted (symlink names are not stable)
     limits: dict = field(default_factory=lambda: {"max_vcpus_per_vm": 8, "max_memory_gb_per_vm": 24, "max_disk_gb_per_vm": 200})
 
@@ -36,6 +38,13 @@ class Policy:
             return PROHIBITED, f"vmid {vmid} is protected"
         if t.get("bridge") in self.protected_bridges and LEVELS.get(action) != AUTO:
             return PROHIBITED, f"bridge {t['bridge']} is protected"
+        if action == "set_storage_content":
+            role = self.storage_roles.get(t.get("storage", ""))
+            if role is None:
+                return PROHIBITED, "storage has no role in policy"
+            if role != "bulk" and set(t.get("content", [])) & BULK_CONTENT:
+                return PROHIBITED, f"bulk content types are not allowed on a '{role}' storage"
+            return APPROVAL, "changes what a storage may hold"
         if action == "create_directory_storage":  # formats a disk: only allowlisted, human-approved devices
             if t.get("serial") not in self.disk_allowlist:
                 return PROHIBITED, "disk is not on the format allowlist"
@@ -65,5 +74,6 @@ def load_policy(raw: dict | None) -> Policy:
         protected_bridges=set(raw.get("protected_bridges", [])),
         disposable_vmids=set(raw.get("disposable_vmids", [])),
         disk_allowlist=set(raw.get("disk_allowlist", [])),
+        storage_roles=dict(raw.get("storage_roles", {})),
         **({"limits": raw["limits"]} if "limits" in raw else {}),
     )

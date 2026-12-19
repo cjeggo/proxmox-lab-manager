@@ -2,5 +2,7 @@
 storage:
   primary: nvme
   bulk: bulk-hdd
+  # roles: fast = VM disks only; host = host root fs; bulk = ISOs, backups, templates, shared data
+  roles: {fast-pool: fast, local: host, bulk-pool: bulk}
 capacity:
   minimum_free_storage_percent: 15

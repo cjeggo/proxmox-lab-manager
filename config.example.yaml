@@ -18,3 +18,5 @@ policy:
   protected_vmids: []        # e.g. the firewall VM: no autonomous or approvable mutation
   protected_bridges: []      # e.g. the management bridge
   disposable_vmids: []       # VMs that may be started/stopped without approval
+  storage_roles: {}          # storage id -> fast | host | bulk; bulk content types are refused elsewhere
+  disk_allowlist: []         # disk serial numbers that may be formatted
