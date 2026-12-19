@@ -13,3 +13,7 @@ opnsense:
 paths:
   state: ~/.local/share/proxmox-lab-manager/state.json
   reports: ~/.local/share/proxmox-lab-manager/reports
+policy:
+  protected_vmids: []        # e.g. the firewall VM: no autonomous or approvable mutation
+  protected_bridges: []      # e.g. the management bridge
+  disposable_vmids: []       # VMs that may be started/stopped without approval

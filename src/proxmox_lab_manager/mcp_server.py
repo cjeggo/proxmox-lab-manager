@@ -1,11 +1,11 @@
 """MCP server skeleton. Phase 1: read-only discovery tools only. Write tools arrive behind the policy engine."""
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from . import config
 from .opnsense import OPNsenseClient
 from .proxmox import ProxmoxClient
 
-mcp = FastMCP("proxmox-lab-manager")
+mcp = MCPServer("proxmox-lab-manager")
 _clients: dict = {}
 
 

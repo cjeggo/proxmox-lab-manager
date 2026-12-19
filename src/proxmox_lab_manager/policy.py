@@ -1,0 +1,63 @@
+"""Policy engine. Independent of any AI model: pure functions over action name + target.
+Unknown actions are DENIED (fail closed)."""
+from dataclasses import dataclass, field
+
+AUTO, APPROVAL, PROHIBITED = "auto", "approval", "prohibited"
+
+# action -> level (spec section 13)
+LEVELS = {
+    **dict.fromkeys(["list", "inspect", "get", "validate", "check_capacity", "health_check", "plan"], AUTO),
+    **dict.fromkeys([
+        "create_vm", "clone_template", "delete_vm", "restore_snapshot", "configure_vm", "create_storage",
+        "allocate_disk", "resize_disk", "create_network_interface", "create_lab_network", "create_firewall_alias",
+        "create_firewall_rule", "update_firewall_rule", "delete_firewall_rule", "configure_dhcp",
+        "change_nfs_export", "modify_host_service", "snapshot_vm"], APPROVAL),
+    **dict.fromkeys([
+        "format_disk", "repartition_disk", "delete_storage_pool", "delete_shared_data", "change_mgmt_network",
+        "modify_wan", "change_default_route", "disable_firewall", "remove_approval_controls",
+        "bypass_policy"], PROHIBITED),
+}
+# start/stop is automatic only for approved disposable VMs
+POWER = {"start_vm", "stop_vm", "reboot_vm"}
+
+
+@dataclass
+class Policy:
+    protected_vmids: set[int] = field(default_factory=set)       # e.g. the firewall VM
+    protected_bridges: set[str] = field(default_factory=set)
+    disposable_vmids: set[int] = field(default_factory=set)
+    limits: dict = field(default_factory=lambda: {"max_vcpus_per_vm": 8, "max_memory_gb_per_vm": 24, "max_disk_gb_per_vm": 200})
+
+    def classify(self, action: str, target: dict | None = None) -> tuple[str, str]:
+        t = target or {}
+        vmid = t.get("vmid")
+        if vmid in self.protected_vmids and action not in {"list", "inspect", "get"}:
+            return PROHIBITED, f"vmid {vmid} is protected"
+        if t.get("bridge") in self.protected_bridges and LEVELS.get(action) != AUTO:
+            return PROHIBITED, f"bridge {t['bridge']} is protected"
+        if action in POWER:
+            if vmid in self.disposable_vmids:
+                return AUTO, "approved disposable VM"
+            return APPROVAL, "power operation on non-disposable VM"
+        level = LEVELS.get(action)
+        if level is None:
+            return PROHIBITED, f"unknown action '{action}' (fail closed)"
+        return level, "policy table"
+
+    def check_limits(self, vcpus=0, memory_gb=0, disk_gb=0) -> list[str]:
+        L, errs = self.limits, []
+        if vcpus > L["max_vcpus_per_vm"]: errs.append(f"vcpus {vcpus} > {L['max_vcpus_per_vm']}")
+        if memory_gb > L["max_memory_gb_per_vm"]: errs.append(f"memory {memory_gb} > {L['max_memory_gb_per_vm']}")
+        if disk_gb > L["max_disk_gb_per_vm"]: errs.append(f"disk {disk_gb} > {L['max_disk_gb_per_vm']}")
+        return errs
+
+
+def load_policy(raw: dict | None) -> Policy:
+    """Build Policy from the `policy:` section of the private config. Missing keys keep safe defaults."""
+    raw = raw or {}
+    return Policy(
+        protected_vmids=set(raw.get("protected_vmids", [])),
+        protected_bridges=set(raw.get("protected_bridges", [])),
+        disposable_vmids=set(raw.get("disposable_vmids", [])),
+        **({"limits": raw["limits"]} if "limits" in raw else {}),
+    )
