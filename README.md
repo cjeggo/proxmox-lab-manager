@@ -72,7 +72,7 @@ dedicated session or skill is needed. Builds are serialised across sessions with
 build that would leave the host short of memory or storage.
 
 ### Base template
-`plm bake` is the Packer-style step: it clones a seed cloud-init template onto a throwaway VM, configures it over SSH
+`plm bake [os=rocky|ubuntu]` is the Packer-style step (the Ubuntu image ships without a guest agent, so it is baked on the attacker network: the manager reads the build VM's DHCP lease and publishes SSH to the LAN for the length of the bake only): it clones a seed cloud-init template onto a throwaway VM, configures it over SSH
 (guest agent unblocked for command execution, container runtime installed), proves command execution works through
 the agent, seals it (fresh machine-id and host keys) and converts it to the template everything else clones. A failed
 bake deletes its build VM.

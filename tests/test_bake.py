@@ -25,3 +25,15 @@ def test_ssh_command_never_trusts_a_stored_host_key_and_uses_key_auth():
     bake._ssh("rocky", "/k", "9.9.9.9", "s", lambda cmd, **k: cmds.append(cmd) or R(0), sleep=lambda s: None)
     c = cmds[0]
     assert "BatchMode=yes" in c and "UserKnownHostsFile=/dev/null" in c and c[-2:] == ["rocky@9.9.9.9", "sudo sh -s"]
+
+
+def test_agentless_build_vm_address_comes_from_the_dhcp_lease_table():
+    from types import SimpleNamespace as NS
+    rows = [{"hwaddr": "aa:bb:cc:dd:ee:ff", "address": "198.51.100.9"}, {"hwaddr": "2:0:a:b:c:d", "address": "198.51.100.77", "hostname": "x"}]
+    calls = []
+    def search(path):
+        calls.append(path); return {"rows": rows if len(calls) > 1 else []}   # the lease appears on the second look
+    ctx = NS(op=NS(search=search))
+    assert bake._lease_ip(ctx, "02:00:0A:0B:0C:0D", sleep=lambda s: None) == "198.51.100.77"
+    with pytest.raises(RuntimeError, match="no DHCP lease"):
+        bake._lease_ip(ctx, "02:00:00:00:00:99", sleep=lambda s: None, tries=2)

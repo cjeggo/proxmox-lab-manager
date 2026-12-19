@@ -56,7 +56,7 @@ uv run plm execute-storage / execute-content <op>   # run an approved plan
 uv run plm up <name> [recipe=..] [network=..] [publish=..]   # stand up + smoke-test a managed VM (also MCP stand_up_vm)
 uv run plm down <name> | rollback <name> [snapshot]
 uv run plm verify | allow <network> <vm> <port> | unallow ...   # safety checks; one-port access between lab networks
-uv run plm bake [name=..] [seed=..]    # rebuild the base template (guest-exec unblocked, podman baked) from the seed
+uv run plm bake [os=rocky|ubuntu] [name=..] [seed=..]    # rebuild a golden template (guest agent + podman baked) from its seed; deliberate, never a side effect
 ```
 Run `plm approve` as a plain command (not buried in a script) so the permission prompt in `.claude/settings.json`
 is visible to the user. `plm execute*` is safe to run unprompted: the engine refuses anything not authorised.

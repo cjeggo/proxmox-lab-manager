@@ -74,11 +74,11 @@ def main(argv=None):
         px = ProxmoxClient(config.load().proxmox)
         plan = vms.plan_image(px, node_name(px), *a[1:])
         _show(vms.propose_image(s, plan), plan)
-    elif a[:1] == ["plan-template"] and len(a) == 4:  # plm plan-template <name> <image-volid> <bridge>
+    elif a[:1] == ["plan-template"] and len(a) in (4, 5):  # plm plan-template <name> <image-volid> <bridge> [ciuser]
         px = ProxmoxClient(config.load().proxmox)
         d, pol = runtime.raw_config()["vm_defaults"], runtime.approvals().policy
         plan = vms.plan_template(px, node_name(px), vmid=vms.next_vmid(px, pol.managed_vmid_range), name=a[1],
-                                 image_volid=a[2], bridge=a[3], ciuser=d["ciuser"], pool=pol.pool,
+                                 image_volid=a[2], bridge=a[3], ciuser=a[4] if len(a) == 5 else d["ciuser"], pool=pol.pool,
                                  disk_storage=d["disk_storage"], sshkey=Path(d["ssh_public_key_file"]).expanduser().read_text())
         _show(vms.propose_template(s, plan), plan)
     elif a[:1] == ["plan-clone"] and len(a) in (3, 4):  # plm plan-clone <template-vmid> <name> [disk_gb]
@@ -112,14 +112,19 @@ def main(argv=None):
         px = ProxmoxClient(config.load().proxmox)
         plan = vms.plan_power(px, node_name(px), int(a[1]), a[2])
         _show(vms.propose_power(s, plan), plan)
-    elif a[:1] == ["bake"]:  # plm bake [name=rocky10-base-tpl] [seed=rocky10-cloudinit-tpl]
+    elif a[:1] == ["bake"]:  # plm bake [os=rocky|ubuntu] [name=..] [seed=..]   (a deliberate act: rebuilds a golden image)
         from . import bake, provision
         kv = dict(x.split("=", 1) for x in a[1:])
-        d = runtime.raw_config()["vm_defaults"]; ctx = provision.build_ctx(kv.get("seed", "rocky10-cloudinit-tpl"))
+        os_ = kv.get("os", "rocky")
+        spec = {"rocky": ("rocky10-base-tpl", "rocky10-cloudinit-tpl", "rocky", "bake-base.sh", "dnf --version >/dev/null && podman --version >/dev/null"),
+                "ubuntu": ("ubuntu-base-tpl", "ubuntu-cloudinit-tpl", "ubuntu", "bake-base-ubuntu.sh", "apt-get --version >/dev/null && podman --version >/dev/null")}.get(os_)
+        if not spec:
+            sys.exit(f"os must be one of: rocky, ubuntu")
+        d = runtime.raw_config()["vm_defaults"]; ctx = provision.build_ctx(kv.get("seed", spec[1]))
         rd = Path(provision.RECIPES_DIR)
-        print(json.dumps(bake.bake(ctx, name=kv.get("name", "rocky10-base-tpl"), user=d["ciuser"],
-              key=str(Path(d["ssh_public_key_file"]).expanduser().with_suffix("")), seed_script=(rd / "bake-base.sh").read_text(),
-              seal_script=(rd / "bake-seal.sh").read_text())))
+        print(json.dumps(bake.bake(ctx, name=kv.get("name", spec[0]), user=spec[2],
+              key=str(Path(d["ssh_public_key_file"]).expanduser().with_suffix("")), seed_script=(rd / spec[3]).read_text(),
+              seal_script=(rd / "bake-seal.sh").read_text(), probe=spec[4], agentless=(os_ == "ubuntu"))))
     elif a[:1] == ["state-recover"]:  # plm state-recover  (restore the newest valid backup of a corrupt state file)
         print("restored from", runtime.state().recover())
     elif a[:1] == ["verify"]:  # plm verify  (exit 1 if any check fails)
