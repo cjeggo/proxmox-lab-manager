@@ -21,7 +21,7 @@ policy:
   disk_allowlist: []         # disk serial numbers that may be formatted
   managed_vmid_range: [1200, 1999]   # VMIDs the manager may create and own
   pool: plm                          # resource pool every managed VM lives in
-  image_sources: [dl.rockylinux.org] # hosts images may be downloaded from
+  image_sources: []                  # extra hosts to allow, on top of the built-in official distro hosts (https only)
   # Networks a managed VM may attach to, and which of them are isolated (the only place vulnerable workloads may go).
   attachable_bridges: [vmbr10, vmbr20]
   isolated_bridges: [vmbr20]

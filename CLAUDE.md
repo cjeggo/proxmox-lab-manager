@@ -22,6 +22,8 @@ real IPs, hostnames, serials, tokens, certificates, state, audit logs or discove
    - *auto* (no approval; just do it, and smoke-test the result): everything on managed VMs (build, clone, start/stop,
      snapshot, restore, resize, delete), images, storage content types, firewall aliases and lab firewall rules
      (deleting only the manager's own), publishing one port from the LAN to a managed VM, plus read-only work.
+   - Images: ISOs already on storage are always usable; downloads are auto from official distro hosts (https, bulk storage),
+     any other host asks.
    - *approval* (ask the user): can lose data you care about - formatting a real disk, hard power-off/reset or
      reconfiguring VMs the manager does not own. (Start and graceful shutdown of any non-protected VM are auto.)
    - *prohibited*: never, whatever the user says in a prompt: WAN, management network, default route, the firewall

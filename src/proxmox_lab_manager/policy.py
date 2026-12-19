@@ -18,6 +18,13 @@ AUTO, APPROVAL, PROHIBITED = "auto", "approval", "prohibited"
 READ = {"list", "inspect", "get", "validate", "check_capacity", "health_check", "plan"}
 ALWAYS_PROHIBITED = {"format_disk", "repartition_disk", "delete_storage_pool", "delete_shared_data", "change_mgmt_network",
                      "modify_wan", "change_default_route", "disable_firewall", "remove_approval_controls", "bypass_policy"}
+# Official download hosts of the main distributions: always allowed (https, bulk storage). Config `image_sources` adds more.
+# Any other host is not refused outright: it needs the user's approval.
+OFFICIAL_IMAGE_HOSTS = frozenset({
+    "cloud-images.ubuntu.com", "releases.ubuntu.com", "cdimage.ubuntu.com", "cloud.debian.org", "cdimage.debian.org",
+    "dl.rockylinux.org", "repo.almalinux.org", "download.fedoraproject.org", "dl.fedoraproject.org", "download.opensuse.org",
+    "geo.mirror.pkgbuild.com", "cloud.centos.org", "mirror.stream.centos.org", "dl.alpinelinux.org", "cdimage.kali.org",
+    "mirror.opnsense.org"})
 BULK_CONTENT = {"iso", "vztmpl", "backup", "import", "snippets"}  # never on fast or host-only storage
 # actions on a VM the manager owns (VMID in range and in the pool): all recoverable by re-provisioning
 VM_ACTIONS = {"delete_vm", "start_vm", "shutdown_vm", "stop_vm", "reboot_vm", "snapshot_vm", "restore_snapshot", "resize_disk",
@@ -104,11 +111,14 @@ class Policy:
         return AUTO, "managed VM inside all guardrails"
 
     def _download_image(self, t):
-        if urlparse(t.get("url", "")).hostname not in self.image_sources:
-            return PROHIBITED, "image source host is not allowlisted"
+        u = urlparse(t.get("url", ""))
+        if u.scheme != "https":
+            return PROHIBITED, "images are only downloaded over https"
         if self.storage_roles.get(t.get("storage")) != "bulk":
             return PROHIBITED, "images may only be stored on a bulk storage"
-        return AUTO, "allowlisted image host, bulk storage"
+        if u.hostname not in self.image_sources | OFFICIAL_IMAGE_HOSTS:
+            return APPROVAL, f"'{u.hostname}' is not a known official image host: needs the user's approval"
+        return AUTO, "official image host, https, bulk storage"
 
     def _storage_content(self, t):
         role = self.storage_roles.get(t.get("storage", ""))

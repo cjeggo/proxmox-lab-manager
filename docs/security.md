@@ -31,6 +31,11 @@ pointing it at anything you care about.
   only for that command. Windows are per VM, web + DNS only, never private ranges, always closed in a `finally`.
 - Publishing is a single-port forward from the configured LAN to one manager-built VM.
 
+## Images and ISOs
+- An ISO or image already on the storage is trusted: using it needs no approval and no allowlist.
+- Downloads are automatic only from the built-in list of official distro hosts (plus `image_sources`), over https, onto bulk
+  storage. Any other host is not refused outright; it becomes an approval-tier request for the user.
+
 ## DNS and DHCP
 - The firewall's resolver and DHCP are enabled only on the segments you choose. **Do not enable them on an isolated
   segment**: a resolver there is a data-exfiltration channel (DNS tunnelling) from a deliberately vulnerable VM.

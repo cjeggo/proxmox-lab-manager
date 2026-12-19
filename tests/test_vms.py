@@ -5,7 +5,7 @@ from proxmox_lab_manager import vms
 from proxmox_lab_manager.approval import ApprovalStore
 from proxmox_lab_manager.audit import AuditLog
 from proxmox_lab_manager.config import Endpoint
-from proxmox_lab_manager.policy import PROHIBITED, Policy
+from proxmox_lab_manager.policy import APPROVAL, AUTO, PROHIBITED, Policy
 from proxmox_lab_manager.proxmox import ProxmoxClient
 from proxmox_lab_manager.state import StateStore
 from proxmox_lab_manager.storage import PreflightError, ProxmoxWriter
@@ -132,10 +132,14 @@ def test_image_download_policy(env):
     ok = vms.plan_image(px, "n1", "bulk", "https://dl.example.org/x.qcow2", "x.qcow2", "a" * 64)
     assert vms.propose_image(store, ok)["status"] == "approved"
     bad = {**ok, "url": "https://evil.example.net/x.qcow2"}
-    assert vms.propose_image(store, bad)["status"] == "denied"
+    assert vms.propose_image(store, bad)["status"] == "pending"          # unknown host: ask, never silently allowed
     with pytest.raises(PreflightError, match="checksum"):
         vms.plan_image(px, "n1", "bulk", "https://dl.example.org/y.qcow2", "y.qcow2", "short")
-    assert Policy(**POLICY).classify("download_image", {"url": "https://dl.example.org/x", "storage": "fast"})[0] == PROHIBITED
+    pol = Policy(**POLICY)
+    assert pol.classify("download_image", {"url": "https://dl.example.org/x", "storage": "fast"})[0] == PROHIBITED
+    assert pol.classify("download_image", {"url": "https://cloud-images.ubuntu.com/x.img", "storage": "bulk"})[0] == AUTO   # official default
+    assert pol.classify("download_image", {"url": "http://cloud-images.ubuntu.com/x.img", "storage": "bulk"})[0] == PROHIBITED  # https only
+    assert pol.classify("download_image", {"url": "https://evil.example.net/x", "storage": "bulk"})[0] == APPROVAL
 
 
 def test_writer_surface_is_exactly_the_reviewed_set():
