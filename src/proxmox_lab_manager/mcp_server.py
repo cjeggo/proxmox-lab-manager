@@ -220,8 +220,7 @@ def vm_exec(name: str, script: str, timeout_s: int = 600) -> dict:
 
 @mcp.tool()
 def power_vm(vmid: int, action: str) -> dict:
-    """Start (automatic) or gracefully shut down (needs a human unless the VM is manager-owned) any VM except the
-    firewall. Shutdown of an existing VM returns a pending operation: ask the user to run `plm approve` then `plm execute`."""
+    """Start or gracefully shut down (ACPI, not a hard stop) any VM except the firewall. Both are automatic."""
     from . import vms
     from .cli import node_name
     from .storage import ProxmoxWriter

@@ -60,8 +60,8 @@ class Policy:
             return PROHIBITED, f"bridge {t['bridge']} is protected"
         if action in VM_CREATE:
             return self._vm_create(t)
-        if action == "start_vm" and not self.managed(t):
-            return AUTO, "starting an existing VM is harmless and reversible"
+        if action in ("start_vm", "shutdown_vm") and not self.managed(t):
+            return AUTO, "start / graceful shutdown of an existing VM is reversible (the firewall and other protected VMs are excluded above)"
         if action in VM_ACTIONS:
             return (AUTO, "managed VM; recoverable by re-provisioning") if self.managed(t) else \
                    (APPROVAL, "VM is not owned by the manager")

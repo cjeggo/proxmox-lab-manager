@@ -80,7 +80,9 @@ def test_power_tiers_and_plan(tmp_path):
     from proxmox_lab_manager.policy import APPROVAL, AUTO, PROHIBITED
     p = Policy(protected_vmids={106}, pool="plm", managed_vmid_range=(1200, 1999))
     assert p.classify("start_vm", {"vmid": 100, "pool": ""})[0] == AUTO            # existing VM: starting is harmless
-    assert p.classify("shutdown_vm", {"vmid": 100, "pool": ""})[0] == APPROVAL     # might interrupt running work
+    assert p.classify("shutdown_vm", {"vmid": 100, "pool": ""})[0] == AUTO          # graceful, reversible: owner's call (2026-12-19)
+    assert p.classify("stop_vm", {"vmid": 100, "pool": ""})[0] == APPROVAL          # hard power-off of a VM we do not own still asks
+    assert p.classify("shutdown_vm", {"vmid": 106, "pool": ""})[0] == PROHIBITED
     assert p.classify("shutdown_vm", {"vmid": 1300, "pool": "plm"})[0] == AUTO
     assert p.classify("start_vm", {"vmid": 106, "pool": ""})[0] == PROHIBITED       # the firewall is never touched
 
