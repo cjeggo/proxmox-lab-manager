@@ -127,7 +127,7 @@ def template_params(p: dict) -> dict:
             "scsi0": f"{p['disk_storage']}:0,import-from={p['image_volid']},discard=on,iothread=1",
             "ide2": f"{p['disk_storage']}:cloudinit", "boot": "order=scsi0", "net0": f"virtio,bridge={p['bridge']}",
             "agent": "enabled=1", "ciuser": p["ciuser"], "sshkeys": quote(p["sshkey"], safe=""),
-            "ipconfig0": "ip=dhcp", "ciupgrade": 0, "serial0": "socket", "tags": "plm"}
+            "ipconfig0": "ip=dhcp", "ciupgrade": 0, "serial0": "socket"}  # no tags: tag checks run before pool membership exists
 
 
 def execute_template(op_id, plan, store, writer, px, state: StateStore, audit):
