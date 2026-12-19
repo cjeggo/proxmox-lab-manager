@@ -12,5 +12,8 @@ jobs:
       - run: uv run pytest
       - run: python3 scripts/check_repo_safety.py
       - run: uv run pip-audit
-      - uses: gitleaks/gitleaks-action@v2
-        env: {GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
+      # The gitleaks action scans "<first commit>^..HEAD", which git rejects for a root commit.
+      # Run the CLI over the full history instead.
+      - run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz | tar xz gitleaks
+          ./gitleaks detect --redact -v --exit-code 2
