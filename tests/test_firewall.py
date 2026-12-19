@@ -86,34 +86,48 @@ def test_alias_policy_and_auto_flow(env):
     assert state.load()["resources"]["alias:plm_new"]["uuid"] == "a1"
 
 
-def test_rule_requires_approval_then_backup_savepoint_apply_cancel(env):
+def posts(f):
+    return [c[1].rsplit("/", 1)[-1] for c in f.calls if c[0] == "POST" and "firewall/filter" in c[1] and "search" not in c[1]]
+
+
+def test_rule_requires_approval_then_backup_add_apply_verify(env):
     f, op, w, store, state, audit, backups = env
     plan = rule(op)
     p = firewall.propose_rule(store, plan)
     with pytest.raises(PermissionError, match="not approved"):
         firewall.execute_rule(p["op_id"], plan, store, w, op, state, audit, backups, lambda: True, settle=lambda: None)
+    assert posts(f) == []
     store.approve(p["op_id"], "t")
     res = firewall.execute_rule(p["op_id"], plan, store, w, op, state, audit, backups, lambda: True, settle=lambda: None)
-    order = [c[1].rsplit("/", 1)[-1] for c in f.calls if c[0] == "POST" and "firewall/filter" in c[1] and "search" not in c[1]]
-    assert order == ["savepoint", "addRule", "rev1", "rev1"] and f.calls.count(("POST", "/firewall/filter/cancelRollback/rev1")) == 1
-    bk = next(backups.glob("*.xml")); assert oct(bk.stat().st_mode)[-3:] == "600" and res["uuid"] == "u1"
+    assert posts(f) == ["addRule", "apply"]  # no savepoint/rollback calls: 26.7 has none
+    bk = next(backups.glob("*.xml"))
+    assert oct(bk.stat().st_mode)[-3:] == "600" and res["uuid"] == "u1"
     assert state.load()["resources"]["fwrule:web"]["uuid"] == "u1"
 
 
-def test_failed_verification_reverts_and_never_cancels(env):
+def test_failed_verification_undoes_the_change(env):
     f, op, w, store, state, audit, backups = env
     plan = rule(op); p = firewall.propose_rule(store, plan); store.approve(p["op_id"], "t")
-    with pytest.raises(RuntimeError, match="Reverted to savepoint rev1"):
+    checks = iter([False, True])  # fails after apply, passes after the undo
+    with pytest.raises(RuntimeError, match="Rule removed again"):
+        firewall.execute_rule(p["op_id"], plan, store, w, op, state, audit, backups, lambda: next(checks), settle=lambda: None)
+    assert posts(f) == ["addRule", "apply", "u1", "apply"]  # add, apply, delRule/u1, apply
+    assert f.rules == [] and "fwrule:web" not in state.load()["resources"]
+
+
+def test_unverified_undo_is_reported_loudly(env):
+    f, op, w, store, state, audit, backups = env
+    plan = rule(op); p = firewall.propose_rule(store, plan); store.approve(p["op_id"], "t")
+    with pytest.raises(RuntimeError, match="UNDO NOT VERIFIED"):
         firewall.execute_rule(p["op_id"], plan, store, w, op, state, audit, backups, lambda: False, settle=lambda: None)
-    paths = [c[1] for c in f.calls if c[0] == "POST"]
-    assert "/firewall/filter/revert/rev1" in paths and "/firewall/filter/cancelRollback/rev1" not in paths
-    assert "fwrule:web" not in state.load()["resources"]
 
 
 def test_interface_change_after_apply_counts_as_failure(env):
     f, op, w, store, state, audit, backups = env
     plan = rule(op); p = firewall.propose_rule(store, plan); store.approve(p["op_id"], "t")
-    def flip(): f.iface_status = "down"
+
+    def flip():
+        f.iface_status = "down"
     with pytest.raises(RuntimeError, match="verification failed"):
         firewall.execute_rule(p["op_id"], plan, store, w, op, state, audit, backups, lambda: True, settle=flip)
 
@@ -127,4 +141,4 @@ def test_only_owned_rules_can_be_deleted(env):
 
 def test_writer_surface_is_exactly_the_reviewed_set():
     assert sorted(m for m in dir(firewall.OPNsenseWriter) if not m.startswith("_")) == [
-        "add_alias", "add_rule", "apply", "cancel_rollback", "del_rule", "download_config", "reconfigure_aliases", "revert", "savepoint"]
+        "add_alias", "add_rule", "apply", "del_rule", "download_config", "reconfigure_aliases"]

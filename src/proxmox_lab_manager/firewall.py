@@ -1,6 +1,10 @@
-"""Phase 5: OPNsense changes. Every rule change: backup -> savepoint -> add -> apply (auto-rollback timer)
--> verify interfaces, firewall and management reachability -> cancel the rollback. If verification fails the
-rollback is never cancelled (and is reverted explicitly), so a bad rule heals itself."""
+"""Phase 5: OPNsense changes. Every rule change: config backup -> add -> apply -> verify interfaces, management
+reachability and the rule itself. If verification fails the manager undoes its own change (delete the exact rule it
+added, apply again) and reports the backup file for a manual restore.
+
+OPNsense 26.7 removed savepoint / cancelRollback / revert (and `apply` no longer arms a rollback timer), so there is
+no on-box dead-man switch. The policy therefore keeps rules away from WAN, management and the firewall itself, which
+is what could cut the manager off from the firewall in the first place."""
 import hashlib
 import ipaddress
 import os
@@ -39,12 +43,9 @@ class OPNsenseWriter:
         r = self._http.get("/core/backup/download/this"); r.raise_for_status(); return r.content
     def add_alias(self, alias: dict): return self._post("/firewall/alias/addItem", {"alias": alias})["uuid"]
     def reconfigure_aliases(self): self._post("/firewall/alias/reconfigure")
-    def savepoint(self) -> str: return self._post("/firewall/filter/savepoint")["revision"]
     def add_rule(self, rule: dict): return self._post("/firewall/filter/addRule", {"rule": rule})["uuid"]
     def del_rule(self, uuid: str): self._post(f"/firewall/filter/delRule/{uuid}")
-    def apply(self, revision: str): self._post(f"/firewall/filter/apply/{revision}")
-    def cancel_rollback(self, revision: str): self._post(f"/firewall/filter/cancelRollback/{revision}")
-    def revert(self, revision: str): self._post(f"/firewall/filter/revert/{revision}")
+    def apply(self): self._post("/firewall/filter/apply")
 
 
 # ---------- plans (read-only)
@@ -136,51 +137,50 @@ def _rule_fields(plan: dict) -> dict:
             "description": plan["description"], "log": "1"}
 
 
+def _verify(op, before, uuid, mgmt_check, expect_present) -> bool:
+    present = any(r["uuid"] == uuid for r in op.search("/firewall/filter/searchRule")["rows"])
+    return op.interface_state() == before and mgmt_check() and present == expect_present
+
+
 def execute_rule(op_id, plan, store, writer, op: OPNsenseClient, state, audit, backups, mgmt_check, settle=lambda: time.sleep(3)):
     """mgmt_check() must return True when management access still works (e.g. both control-plane APIs answer)."""
     store.authorize_execution(op_id, plan)
     backup = _backup(writer, backups, audit, op_id)
     before = op.interface_state()
-    revision = writer.savepoint()
-    uuid = None
+    uuid = writer.add_rule(_rule_fields(plan))  # saved but not live until apply
     try:
-        uuid = writer.add_rule(_rule_fields(plan))
-        writer.apply(revision)              # starts the automatic rollback timer
-        settle()
-        ok = (op.interface_state() == before and mgmt_check()
-              and any(r["uuid"] == uuid for r in op.search("/firewall/filter/searchRule")["rows"]))
-        if not ok:
+        writer.apply(); settle()
+        if not _verify(op, before, uuid, mgmt_check, True):
             raise RuntimeError("verification failed after apply")
-        writer.cancel_rollback(revision)    # only now does the change become permanent
     except Exception as e:
-        audit.record(event="execute_failed", op_id=op_id, error=str(e)[:300], revision=revision, backup=str(backup))
-        try:
-            writer.revert(revision)         # explicit revert; the timer would also do it
+        audit.record(event="execute_failed", op_id=op_id, error=str(e)[:300], rule=uuid, backup=str(backup))
+        undone = False
+        try:  # undo exactly what we added
+            writer.del_rule(uuid); writer.apply(); settle()
+            undone = _verify(op, before, uuid, mgmt_check, False)
         except Exception as e2:
-            audit.record(event="revert_failed", op_id=op_id, error=str(e2)[:200])
-        raise RuntimeError(f"{e}. Reverted to savepoint {revision}; config backup: {backup}") from e
+            audit.record(event="undo_failed", op_id=op_id, error=str(e2)[:200])
+        audit.record(event="undone" if undone else "undo_unverified", op_id=op_id, rule=uuid)
+        msg = "Rule removed again." if undone else "UNDO NOT VERIFIED - check the firewall."
+        raise RuntimeError(f"{e}. {msg} Config backup: {backup}") from e
     s = state.load()
     s["resources"][f"fwrule:{plan['description'][len(TAG):]}"] = {"type": "firewall_rule", "uuid": uuid, "managed": True,
-                                                                  "interface": plan["interface"], "revision": revision}
+                                                                  "interface": plan["interface"]}
     state.save(s)
-    audit.record(event="executed", op_id=op_id, action="create_firewall_rule", uuid=uuid, revision=revision, backup=str(backup))
-    return {"uuid": uuid, "revision": revision, "backup": str(backup)}
+    audit.record(event="executed", op_id=op_id, action="create_firewall_rule", uuid=uuid, backup=str(backup))
+    return {"uuid": uuid, "backup": str(backup)}
 
 
 def execute_delete_rule(op_id, plan, store, writer, op, state, audit, backups, mgmt_check, settle=lambda: time.sleep(3)):
     store.authorize_execution(op_id, plan)
     backup = _backup(writer, backups, audit, op_id)
     before = op.interface_state()
-    revision = writer.savepoint()
     try:
-        writer.del_rule(plan["uuid"]); writer.apply(revision); settle()
-        if not (op.interface_state() == before and mgmt_check()):
+        writer.del_rule(plan["uuid"]); writer.apply(); settle()
+        if not _verify(op, before, plan["uuid"], mgmt_check, False):
             raise RuntimeError("verification failed after apply")
-        writer.cancel_rollback(revision)
     except Exception as e:
-        audit.record(event="execute_failed", op_id=op_id, error=str(e)[:300], revision=revision, backup=str(backup))
-        try: writer.revert(revision)
-        except Exception: pass
-        raise RuntimeError(f"{e}. Reverted to savepoint {revision}; config backup: {backup}") from e
+        audit.record(event="execute_failed", op_id=op_id, error=str(e)[:300], backup=str(backup))
+        raise RuntimeError(f"{e}. A deleted rule is not re-created automatically; restore from backup: {backup}") from e
     s = state.load(); s["resources"].pop(f"fwrule:{plan['name']}", None); state.save(s)
     audit.record(event="executed", op_id=op_id, action="delete_firewall_rule", uuid=plan["uuid"], backup=str(backup))
