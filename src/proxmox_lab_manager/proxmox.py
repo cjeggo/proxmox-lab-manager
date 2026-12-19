@@ -1,4 +1,6 @@
 """Read-only Proxmox VE API client. Only GET is implemented - writes need the policy engine (Phase 2+)."""
+import time
+
 import httpx
 
 from .config import Endpoint, tls_context
@@ -30,3 +32,21 @@ class ProxmoxClient:
     def disks(self, node): return self.get(f"/nodes/{node}/disks/list")
     def networks(self, node): return self.get(f"/nodes/{node}/network")
     def status(self, node): return self.get(f"/nodes/{node}/status")
+    def vm_config(self, node, vmid): return self.get(f"/nodes/{node}/qemu/{vmid}/config")
+    def vm_status(self, node, vmid): return self.get(f"/nodes/{node}/qemu/{vmid}/status/current")
+    def snapshots(self, node, vmid): return self.get(f"/nodes/{node}/qemu/{vmid}/snapshot")
+    def templates(self): return [r for r in self.resources("vm") if r.get("template")]
+    def task_status(self, node, upid): return self.get(f"/nodes/{node}/tasks/{upid}/status")
+
+    def wait_task(self, node, upid, timeout=300, interval=2, sleep=time.sleep):
+        """Poll a task until it stops. Raises on timeout or non-OK exit status."""
+        deadline = time.monotonic() + timeout
+        while True:
+            st = self.task_status(node, upid)
+            if st["status"] == "stopped":
+                if st.get("exitstatus") != "OK":
+                    raise RuntimeError(f"task failed: {st.get('exitstatus')}")
+                return st
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"task {upid} still running after {timeout}s")
+            sleep(interval)

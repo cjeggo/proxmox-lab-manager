@@ -45,3 +45,8 @@ class OPNsenseClient:
             except httpx.HTTPError as e:
                 out[name] = {"error": str(e)[:80]}
         return out
+    def system_status(self): return self.get("/core/system/status")
+    def firewall_stats(self): return self.get("/diagnostics/firewall/stats")
+    def interface_stats(self): return self.get("/diagnostics/interface/get_interface_statistics")
+    def routing_table(self): return self.get("/diagnostics/interface/get_routes")
+    def dhcp_config(self): return {"kea": self.get("/kea/dhcpv4/get"), "dnsmasq": self.get("/dnsmasq/settings/get")}

@@ -2,29 +2,13 @@
 import getpass
 import json
 import sys
-from pathlib import Path
 
-from .approval import ApprovalStore
-from .audit import AuditLog
-import os
-
-import yaml
-
-from .config import DEFAULT_CONFIG
-from .policy import load_policy
-
-DATA = Path("~/.local/share/proxmox-lab-manager").expanduser()
-
-
-def store() -> ApprovalStore:
-    cfg = Path(os.environ.get("PLM_CONFIG", DEFAULT_CONFIG))
-    pol = load_policy(yaml.safe_load(cfg.read_text()).get("policy"))
-    return ApprovalStore(DATA / "operations", pol, AuditLog(DATA / "audit" / "audit.jsonl"))
+from . import runtime
 
 
 def main(argv=None):
     a = argv if argv is not None else sys.argv[1:]
-    s = store()
+    s = runtime.approvals()
     if a[:1] == ["pending"]:
         for o in s.pending():
             print(o["op_id"], o["action"], o["plan_hash"][:12])

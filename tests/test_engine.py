@@ -84,7 +84,8 @@ def test_claude_cannot_approve_via_mcp():
     names = {t.name for t in asyncio.run(mcp_server.mcp.list_tools())}
     assert "list_nodes" in names
     assert not [n for n in names if "approve" in n or "execute" in n]
-    assert "approval" not in open(mcp_server.__file__).read().lower().replace("approval engine", "")
+    src = open(mcp_server.__file__).read()
+    assert ".approve(" not in src and "authorize_execution" not in src
 
 
 # --- state

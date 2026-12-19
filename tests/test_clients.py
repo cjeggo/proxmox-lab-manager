@@ -55,3 +55,15 @@ def test_clients_expose_no_write_methods():
     px, op = clients()
     for c in (px, op):
         assert not any(m in dir(c) for m in ("post", "put", "delete", "patch"))
+
+
+def test_wait_task_polling_and_failure():
+    states = iter([{"status": "running"}, {"status": "running"}, {"status": "stopped", "exitstatus": "OK"}])
+    px = ProxmoxClient(PX, httpx.MockTransport(lambda r: httpx.Response(200, json={"data": next(states)})))
+    assert px.wait_task("n1", "UPID:x", sleep=lambda s: None)["exitstatus"] == "OK"
+    bad = ProxmoxClient(PX, httpx.MockTransport(lambda r: httpx.Response(200, json={"data": {"status": "stopped", "exitstatus": "ERROR"}})))
+    with pytest.raises(RuntimeError):
+        bad.wait_task("n1", "UPID:x", sleep=lambda s: None)
+    hung = ProxmoxClient(PX, httpx.MockTransport(lambda r: httpx.Response(200, json={"data": {"status": "running"}})))
+    with pytest.raises(TimeoutError):
+        hung.wait_task("n1", "UPID:x", timeout=0, sleep=lambda s: None)
