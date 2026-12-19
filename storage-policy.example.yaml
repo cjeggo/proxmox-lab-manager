@@ -1,0 +1,6 @@
+# Generic example for storage-policy - see docs/. Illustrative values only.
+storage:
+  primary: nvme
+  bulk: bulk-hdd
+capacity:
+  minimum_free_storage_percent: 15

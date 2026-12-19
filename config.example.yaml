@@ -1,0 +1,15 @@
+# Copy to ~/.config/proxmox-lab-manager/config.yaml and edit. Never commit the real file.
+# Credentials are read from environment variables (or Keychain via your shell), never stored here.
+proxmox:
+  url: https://pve.example.lan:8006
+  token_id_env: PLM_PROXMOX_TOKEN_ID      # e.g. user@realm!tokenname
+  token_secret_env: PLM_PROXMOX_TOKEN_SECRET
+  ca_file: ~/.config/proxmox-lab-manager/pve-node.pem   # pinned node cert or CA bundle; verification is never disabled
+opnsense:
+  url: https://opnsense.example.lan
+  key_env: PLM_OPNSENSE_KEY
+  secret_env: PLM_OPNSENSE_SECRET
+  # ca_file: ~/.config/proxmox-lab-manager/opnsense-ca.pem
+paths:
+  state: ~/.local/share/proxmox-lab-manager/state.json
+  reports: ~/.local/share/proxmox-lab-manager/reports

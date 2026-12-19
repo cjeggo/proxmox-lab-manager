@@ -1,0 +1,25 @@
+# private runtime - must never be committed
+config.yaml
+*.local.yaml
+state.json
+.config/
+.local/
+audit/
+backups/
+inventory/
+reports/
+*.pem
+*.key
+*.crt
+.env
+.env.*
+!.env.example
+
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+dist/
+*.egg-info/
+.claude/settings.local.json

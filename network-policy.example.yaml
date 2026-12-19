@@ -1,0 +1,6 @@
+# Generic example for network-policy - see docs/. Illustrative values only.
+networks:
+  management: {purpose: infrastructure-management}
+  attacker: {purpose: security-testing}
+  target: {purpose: vulnerable-workloads}
+  shared-services: {purpose: infrastructure-services}

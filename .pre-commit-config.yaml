@@ -1,0 +1,13 @@
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.21.2
+    hooks:
+      - id: gitleaks
+  - repo: local
+    hooks:
+      - id: repo-safety
+        name: reject private infra data
+        entry: python3 scripts/check_repo_safety.py
+        language: system
+        pass_filenames: false
+        always_run: true
